@@ -1,0 +1,56 @@
+{
+  "name": "@syzygy-pqc/globe-carf-audit-verify",
+  "version": "1.0.0",
+  "description": "Apache-2.0 €0 Forever zero-dependency offline CLI & ESM verifier (30 deterministic rules: TAX-001..TAX-030) for OECD Pillar Two (FY 2026 9.4%/7.4% SBIE + Jan 2026 SbS/SBTI/QRTC), AI-weight DEMPE/HTVI, adopted EU ViDA (Dir 2025/516) MTIC Kirchhoff cycles, DAC8/CARF/1099-DA cost-basis, CBAM 50t shell-splitting, Neumann cyclic UBOs, IRC §6103(i)(1) air-gaps, GDPR Art. 22 HITL, 0% contingent-fee locks & Dual-PQC seals.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Syzygy Holdings B.V.",
+  "homepage": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-globe-carf-audit-verify#readme",
+  "bugs": {
+    "url": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-globe-carf-audit-verify/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arrowv14342492abdoul-ship-it/syzygy-globe-carf-audit-verify.git"
+  },
+  "bin": {
+    "globe-carf-audit-verify": "./bin/globe-carf-audit-verify.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "oecd-pillar-two",
+    "globe",
+    "eu-vida",
+    "mtic",
+    "carf",
+    "dac8",
+    "cbam",
+    "irc-6103",
+    "gdpr-art-22",
+    "pqc",
+    "ml-dsa-87",
+    "slh-dsa",
+    "sarif",
+    "tax-audit"
+  ],
+  "scripts": {
+    "test": "node --test test/globeCarfAuditVerify.test.mjs",
+    "selftest": "node bin/globe-carf-audit-verify.mjs selftest"
+  },
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  }
+}
