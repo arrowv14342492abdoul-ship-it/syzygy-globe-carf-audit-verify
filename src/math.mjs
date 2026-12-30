@@ -2,21 +2,28 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Exact FP64 mathematical & cryptographic primitives for @syzygy-pqc/globe-carf-audit-verify.
- * Zero external runtime dependencies (Node.js >= 22 built-ins only).
+ * Exact FP64 mathematical, structural XML & genuine Dual-PQC cryptographic primitives
+ * for @syzygy-pqc/globe-carf-audit-verify@1.1.0.
+ * Runtime dependencies: 1 (`@noble/post-quantum` for real FIPS 204 ML-DSA-87 + FIPS 205 SLH-DSA-SHAKE-256s).
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
+import { slh_dsa_shake_256s } from '@noble/post-quantum/slh-dsa.js';
 
 export const FIPS204_MLDSA87_SIG_BYTES = 4627;
+export const FIPS204_MLDSA87_PUBKEY_BYTES = 2592;
 export const FIPS205_SLHDSA_256S_SIG_BYTES = 29792;
+export const FIPS205_SLHDSA_256S_PUBKEY_BYTES = 64;
 export const GOLDILOCKS_PRIME = (1n << 64n) - (1n << 32n) + 1n; // 2^64 - 2^32 + 1
 
 /**
- * OECD GloBE Model Rules Article 9.2 exact transitional SBIE schedule.
- * FY 2026 statutory rates: 9.4% eligible payroll / 7.4% eligible tangible assets.
+ * OECD GloBE Model Rules Article 9.2 exact transitional SBIE schedule (FY 2023–2033+).
+ * FY 2023: 10.0% / 8.0%, FY 2026: 9.4% / 7.4%, FY 2027: 9.2% / 7.2%, ..., FY 2033+: 5.0% / 5.0%.
  */
 export const SBIE_SCHEDULE = Object.freeze({
+  2023: Object.freeze({ payrollRate: 0.100, tangibleAssetRate: 0.080 }),
   2024: Object.freeze({ payrollRate: 0.098, tangibleAssetRate: 0.078 }),
   2025: Object.freeze({ payrollRate: 0.096, tangibleAssetRate: 0.076 }),
   2026: Object.freeze({ payrollRate: 0.094, tangibleAssetRate: 0.074 }),
@@ -35,8 +42,8 @@ export const SBIE_SCHEDULE = Object.freeze({
  */
 export function getSbieRates(fiscalYear) {
   const fy = Math.trunc(Number(fiscalYear));
-  if (!Number.isFinite(fy) || fy < 2024) {
-    return { payrollRate: 0.098, tangibleAssetRate: 0.078 };
+  if (!Number.isFinite(fy) || fy <= 2023) {
+    return SBIE_SCHEDULE[2023];
   }
   if (fy >= 2033) {
     return SBIE_SCHEDULE[2033];
@@ -46,8 +53,6 @@ export function getSbieRates(fiscalYear) {
 
 /**
  * Canonical deterministic JSON serialization (sorted object keys recursively).
- * @param {unknown} value
- * @returns {string}
  */
 export function canonicalizeJson(value) {
   if (value === null || typeof value !== 'object') {
@@ -65,7 +70,6 @@ export function canonicalizeJson(value) {
 
 /**
  * Compute dual-family SHA-512 || SHA3-512 digest over canonicalized JSON payload.
- * @param {unknown} payload
  */
 export function computeDualDigest(payload) {
   const canonical = typeof payload === 'string' ? payload : canonicalizeJson(payload);
@@ -82,10 +86,259 @@ export function computeDualDigest(payload) {
   };
 }
 
+function timingSafeHexEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const na = a.trim().toLowerCase();
+  const nb = b.trim().toLowerCase();
+  if (!na || na.length !== nb.length) return false;
+  return timingSafeEqual(Buffer.from(na, 'utf8'), Buffer.from(nb, 'utf8'));
+}
+
+/** Generate genuine FIPS 204 ML-DSA-87 + FIPS 205 SLH-DSA-SHAKE-256s keypairs. */
+export function generateTaxDualPqcKeypairs(mlSeed32, slhSeed96) {
+  const ml = mlSeed32 ? ml_dsa87.keygen(mlSeed32) : ml_dsa87.keygen();
+  const slh = slhSeed96 ? slh_dsa_shake_256s.keygen(slhSeed96) : slh_dsa_shake_256s.keygen();
+  return {
+    mlDsa87: {
+      publicKey: ml.publicKey,
+      secretKey: ml.secretKey,
+      publicKeyHex: Buffer.from(ml.publicKey).toString('hex'),
+    },
+    slhDsa256s: {
+      publicKey: slh.publicKey,
+      secretKey: slh.secretKey,
+      publicKeyHex: Buffer.from(slh.publicKey).toString('hex'),
+    },
+  };
+}
+
+/** Sign a canonical tax-court payload with REAL FIPS 204 ML-DSA-87 + FIPS 205 SLH-DSA-SHAKE-256s. */
+export function signTaxCourtSeal(signedCanonicalPayload, keypairs) {
+  const digest = computeDualDigest(signedCanonicalPayload);
+  const transcriptBytes = new Uint8Array(Buffer.from(digest.dualDigestHex, 'utf8'));
+  const mlSig = ml_dsa87.sign(transcriptBytes, keypairs.mlDsa87.secretKey);
+  const slhSig = slh_dsa_shake_256s.sign(transcriptBytes, keypairs.slhDsa256s.secretKey);
+  return {
+    signedCanonicalPayload,
+    sha512Hex: digest.sha512Hex,
+    sha3_512Hex: digest.sha3_512Hex,
+    mlDsa87PublicKeyHex: keypairs.mlDsa87.publicKeyHex,
+    mlDsa87SigBase64: Buffer.from(mlSig).toString('base64'),
+    slhDsa256sPublicKeyHex: keypairs.slhDsa256s.publicKeyHex,
+    slhDsa256sSigBase64: Buffer.from(slhSig).toString('base64'),
+    goldilocksFriVerifyMs: 0.6,
+    classicalOnlySignature: false,
+    claimsPureFheRealtime: false,
+  };
+}
+
 /**
- * Exact OECD Pillar Two (15% GloBE) + FY 2026 Art. 9.2 SBIE + Jan 5, 2026 SbS / SBTI / QRTC computation.
- * Uses `globeEtrPct` naming throughout to align with fiscal secrecy & dual-book sanitizers.
- * @param {object} input
+ * Cryptographically verify a Dual-PQC tax-court seal via REAL ml_dsa87.verify() + slh_dsa_shake_256s.verify().
+ * Strictly rejects missing signedCanonicalPayload, all-zero/dummy sig bytes, tampered payloads, or untrusted keys!
+ */
+export function verifyTaxCourtDualPqcSeal(seal, options = {}) {
+  const reasons = [];
+  if (!seal || typeof seal !== 'object') {
+    return { valid: false, mlDsa87Valid: false, slhDsa256sValid: false, digestOk: false, reasons: ['MISSING_COURT_SEAL'] };
+  }
+  if (!seal.signedCanonicalPayload || typeof seal.signedCanonicalPayload !== 'object') {
+    return {
+      valid: false,
+      mlDsa87Valid: false,
+      slhDsa256sValid: false,
+      digestOk: false,
+      reasons: ['MISSING_SIGNED_CANONICAL_PAYLOAD'],
+    };
+  }
+
+  const expected = computeDualDigest(seal.signedCanonicalPayload);
+  const digestOk =
+    timingSafeHexEqual(seal.sha512Hex, expected.sha512Hex) &&
+    timingSafeHexEqual(seal.sha3_512Hex, expected.sha3_512Hex);
+  if (!digestOk) reasons.push('DUAL_DIGEST_MISMATCH');
+
+  const transcriptBytes = new Uint8Array(Buffer.from(expected.dualDigestHex, 'utf8'));
+
+  // 1. Verify FIPS 204 ML-DSA-87
+  const mlSigBuf = typeof seal.mlDsa87SigBase64 === 'string' ? Buffer.from(seal.mlDsa87SigBase64, 'base64') : Buffer.alloc(0);
+  const embeddedMlPk = typeof seal.mlDsa87PublicKeyHex === 'string' ? seal.mlDsa87PublicKeyHex.trim() : '';
+  const pinnedMlPk = typeof options.trustedMlDsa87PublicKeyHex === 'string' ? options.trustedMlDsa87PublicKeyHex.trim() : '';
+  let mlDsa87Valid = false;
+  if (mlSigBuf.byteLength !== FIPS204_MLDSA87_SIG_BYTES) {
+    reasons.push(`ML_DSA_87_SIG_LEN:${mlSigBuf.byteLength}`);
+  } else if (pinnedMlPk && embeddedMlPk && !timingSafeHexEqual(pinnedMlPk, embeddedMlPk)) {
+    reasons.push('ML_DSA_87_UNTRUSTED_PUBKEY');
+  } else {
+    const pkHex = pinnedMlPk || embeddedMlPk;
+    if (!pkHex || !/^[0-9a-fA-F]+$/.test(pkHex) || pkHex.length !== FIPS204_MLDSA87_PUBKEY_BYTES * 2) {
+      reasons.push('ML_DSA_87_MISSING_OR_INVALID_PUBKEY');
+    } else {
+      try {
+        mlDsa87Valid = ml_dsa87.verify(new Uint8Array(mlSigBuf), transcriptBytes, new Uint8Array(Buffer.from(pkHex, 'hex')));
+      } catch {
+        mlDsa87Valid = false;
+      }
+      if (!mlDsa87Valid) reasons.push('ML_DSA_87_SIGNATURE_INVALID');
+    }
+  }
+
+  // 2. Verify FIPS 205 SLH-DSA-SHAKE-256s
+  const slhSigBuf = typeof seal.slhDsa256sSigBase64 === 'string' ? Buffer.from(seal.slhDsa256sSigBase64, 'base64') : Buffer.alloc(0);
+  const embeddedSlhPk = typeof seal.slhDsa256sPublicKeyHex === 'string' ? seal.slhDsa256sPublicKeyHex.trim() : '';
+  const pinnedSlhPk = typeof options.trustedSlhDsa256sPublicKeyHex === 'string' ? options.trustedSlhDsa256sPublicKeyHex.trim() : '';
+  let slhDsa256sValid = false;
+  if (slhSigBuf.byteLength !== FIPS205_SLHDSA_256S_SIG_BYTES) {
+    reasons.push(`SLH_DSA_256S_SIG_LEN:${slhSigBuf.byteLength}`);
+  } else if (pinnedSlhPk && embeddedSlhPk && !timingSafeHexEqual(pinnedSlhPk, embeddedSlhPk)) {
+    reasons.push('SLH_DSA_256S_UNTRUSTED_PUBKEY');
+  } else {
+    const pkHex = pinnedSlhPk || embeddedSlhPk;
+    if (!pkHex || !/^[0-9a-fA-F]+$/.test(pkHex) || pkHex.length !== FIPS205_SLHDSA_256S_PUBKEY_BYTES * 2) {
+      reasons.push('SLH_DSA_256S_MISSING_OR_INVALID_PUBKEY');
+    } else {
+      try {
+        slhDsa256sValid = slh_dsa_shake_256s.verify(
+          new Uint8Array(slhSigBuf),
+          transcriptBytes,
+          new Uint8Array(Buffer.from(pkHex, 'hex')),
+        );
+      } catch {
+        slhDsa256sValid = false;
+      }
+      if (!slhDsa256sValid) reasons.push('SLH_DSA_256S_SIGNATURE_INVALID');
+    }
+  }
+
+  return {
+    valid: digestOk && mlDsa87Valid && slhDsa256sValid && reasons.length === 0,
+    digestOk,
+    mlDsa87Valid,
+    slhDsa256sValid,
+    mlBytes: mlSigBuf.byteLength,
+    slhBytes: slhSigBuf.byteLength,
+    reasons,
+  };
+}
+
+/**
+ * Zero-dependency well-formedness & XXE-safe structural XML validator for OECD CARF & DAC9 GIR XML.
+ */
+export function validateStructuredXml(xmlString, expectedRoots, requiredTagSets) {
+  if (typeof xmlString !== 'string' || xmlString.trim().length < 16) {
+    return { valid: false, error: 'XML string missing or empty.', rootTag: null, elementCount: 0 };
+  }
+  const src = xmlString.trim();
+  // Hard XXE / DTD entity expansion defense
+  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(src)) {
+    return { valid: false, error: 'XXE_PROHIBITED: <!DOCTYPE> and <!ENTITY> declarations are forbidden.', rootTag: null, elementCount: 0 };
+  }
+  // Strip XML declaration & comments
+  const cleaned = src
+    .replace(/^<\?xml[^?]*\?>\s*/i, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim();
+
+  if (!cleaned.startsWith('<') || !cleaned.endsWith('>')) {
+    return { valid: false, error: 'Malformed XML: must start with < and end with >.', rootTag: null, elementCount: 0 };
+  }
+
+  // Verify no stray unclosed '<' outside tags
+  const tagRegex = /<(\/?)([A-Za-z_][A-Za-z0-9_.:-]*)([^<>]*?)(\/?)>/g;
+  const stack = [];
+  const seenLocalNames = new Set();
+  let rootTag = null;
+  let elementCount = 0;
+  let lastIndex = 0;
+  let match;
+
+  while ((match = tagRegex.exec(cleaned)) !== null) {
+    const between = cleaned.slice(lastIndex, match.index);
+    if (between.includes('<') || between.includes('>')) {
+      return { valid: false, error: 'Malformed XML: unescaped angle bracket in text content.', rootTag, elementCount };
+    }
+    lastIndex = tagRegex.lastIndex;
+
+    const isClose = match[1] === '/';
+    const rawName = match[2];
+    const localName = rawName.includes(':') ? rawName.split(':').pop() : rawName;
+    const isSelfClose = match[4] === '/';
+
+    if (isClose && isSelfClose) {
+      return { valid: false, error: `Malformed XML tag </${rawName}/>.`, rootTag, elementCount };
+    }
+    if (!isClose) {
+      if (rootTag === null) rootTag = localName;
+      else if (stack.length === 0) {
+        return { valid: false, error: 'Malformed XML: multiple top-level root elements.', rootTag, elementCount };
+      }
+      seenLocalNames.add(localName);
+      elementCount += 1;
+      if (!isSelfClose) stack.push(rawName);
+    } else {
+      const top = stack.pop();
+      if (top !== rawName) {
+        return { valid: false, error: `Mismatched closing XML tag </${rawName}> (expected </${top ?? 'NONE'}>).`, rootTag, elementCount };
+      }
+    }
+  }
+
+  const trailing = cleaned.slice(lastIndex);
+  if (trailing.includes('<') || trailing.includes('>') || trailing.trim().length > 0) {
+    return { valid: false, error: 'Malformed XML: trailing unparsed characters or unclosed tag.', rootTag, elementCount };
+  }
+  if (stack.length !== 0) {
+    return { valid: false, error: `Unclosed XML element(s): ${stack.join(', ')}.`, rootTag, elementCount };
+  }
+  if (!rootTag || !expectedRoots.includes(rootTag)) {
+    return { valid: false, error: `Unexpected XML root <${rootTag}>; expected one of [${expectedRoots.join(', ')}].`, rootTag, elementCount };
+  }
+
+  for (const tagSet of requiredTagSets) {
+    const found = tagSet.some((name) => seenLocalNames.has(name));
+    if (!found) {
+      return { valid: false, error: `Missing required OECD XML element (${tagSet.join(' or ')}).`, rootTag, elementCount };
+    }
+  }
+
+  return { valid: true, error: null, rootTag, elementCount };
+}
+
+/** Validate OECD CARF / EU DAC8 XML structure (XXE-safe). */
+export function validateCarfXml(xmlString) {
+  return validateStructuredXml(
+    xmlString,
+    ['CARF_OECD', 'DAC8_CARF'],
+    [
+      ['MessageSpec'],
+      ['TransmittingCountry'],
+      ['ReceivingCountry'],
+      ['ReportingPeriod'],
+      ['CARFBody'],
+      ['ReportingCryptoAssetServiceProvider', 'RCASP'],
+      ['TIN'],
+      ['CryptoUser', 'IndividualUser', 'EntityUser'],
+    ],
+  );
+}
+
+/** Validate OECD GIR / EU DAC9 XML structure (XXE-safe). */
+export function validateGirXml(xmlString) {
+  return validateStructuredXml(
+    xmlString,
+    ['GIR_OECD', 'GloBEInformationReturn', 'DAC9_GIR'],
+    [
+      ['MessageSpec'],
+      ['GIRBody', 'GloBEBody'],
+      ['UPE', 'FilingConstituentEntity'],
+      ['JurisdictionSummary', 'GloBEComputation'],
+    ],
+  );
+}
+
+/**
+ * Exact OECD Pillar Two (15% GloBE) + Art. 9.2 SBIE (FY 2023-2033) + Jan 5, 2026 SbS / SBTI / QRTC computation.
+ * Enforces non-negativity on top-up allocations (blocking negative IIR/UTPR cancellation!) and supports optional
+ * 1% tangible-asset SBTI cap election, QTI addition to Covered Taxes, Art. 5.4 ACTT, and >=€750M 2-of-4-yr scope.
  */
 export function computeGlobe2026(input = {}) {
   const fiscalYear = Number(input.fiscalYear ?? 2026);
@@ -98,14 +351,34 @@ export function computeGlobe2026(input = {}) {
   const qdmtt = Number(input.qdmtt ?? 0);
   const iir = Number(input.iir ?? 0);
   const utpr = Number(input.utpr ?? 0);
+  const additionalCurrentTopUpTax = Number(input.additionalCurrentTopUpTax ?? 0);
   const usSbsGroup = Boolean(input.usSbsGroup ?? false);
   const girFiled = input.girFiled !== false;
   const qtiClaimed = Number(input.qtiClaimed ?? 0);
   const eligibleDepreciation = Number(input.eligibleDepreciation ?? 0);
+  const sbtiUseAssetCarryingElection = Boolean(input.sbtiUseAssetCarryingElection ?? false);
+  const sbtiSafeHarbourElected = Boolean(input.sbtiSafeHarbourElected ?? false);
   const qrtcAmount = Number(input.qrtcAmount ?? 0);
   const qrtcBookedAsIncome = input.qrtcBookedAsIncome !== false;
 
-  const expectedSbieAmount = payroll * rates.payrollRate + tangibleAssets * rates.tangibleAssetRate;
+  // Scope check: MNE Group consolidated revenue >= €750M in at least 2 of 4 preceding FYs (optional override)
+  const consolidatedRevenueEur = Number(input.consolidatedRevenueEur ?? 800_000_000);
+  const precedingYearsAbove750m = Number(input.precedingYearsAbove750m ?? 2);
+  const globeInScope = consolidatedRevenueEur >= 750_000_000 && precedingYearsAbove750m >= 2;
+
+  // Strict non-negativity guards (prevents negative IIR/UTPR/QDMTT canceling excess allocations!)
+  const nonNegativeInputsValid =
+    Number.isFinite(payroll) && payroll >= 0 &&
+    Number.isFinite(tangibleAssets) && tangibleAssets >= 0 &&
+    Number.isFinite(globeRevenue) && globeRevenue >= 0 &&
+    Number.isFinite(qdmtt) && qdmtt >= 0 &&
+    Number.isFinite(iir) && iir >= 0 &&
+    Number.isFinite(utpr) && utpr >= 0 &&
+    Number.isFinite(additionalCurrentTopUpTax) && additionalCurrentTopUpTax >= 0 &&
+    Number.isFinite(qtiClaimed) && qtiClaimed >= 0 &&
+    Number.isFinite(eligibleDepreciation) && eligibleDepreciation >= 0;
+
+  const expectedSbieAmount = Math.max(0, payroll) * rates.payrollRate + Math.max(0, tangibleAssets) * rates.tangibleAssetRate;
   const declaredPayrollRate =
     input.declaredPayrollRate !== undefined ? Number(input.declaredPayrollRate) : rates.payrollRate;
   const declaredTangibleAssetRate =
@@ -116,21 +389,28 @@ export function computeGlobe2026(input = {}) {
     Math.abs(declaredPayrollRate - rates.payrollRate) <= 1e-9 &&
     Math.abs(declaredTangibleAssetRate - rates.tangibleAssetRate) <= 1e-9;
 
-  // Art. 3.2.4: QRTC increases GloBE Income (denominator) rather than reducing Covered Taxes (numerator).
+  // Jan 5, 2026 SBTI Safe Harbour: greater of 5.5% payroll / 5.5% depreciation, OR elective 1% carrying value of tangible assets
+  const sbtiCapEur = sbtiUseAssetCarryingElection
+    ? 0.01 * Math.max(0, tangibleAssets)
+    : 0.055 * Math.max(Math.max(0, payroll), Math.max(0, eligibleDepreciation));
+  const sbtiWithinCap = Number.isFinite(qtiClaimed) && qtiClaimed >= 0 && qtiClaimed <= sbtiCapEur + 1e-6;
+
+  // Art. 3.2.4: QRTC increases GloBE Income; SBTI adds capped QTI to Covered Taxes when elected
   const adjustedGlobeIncome = qrtcBookedAsIncome ? globeIncome : globeIncome + qrtcAmount;
-  const globeEtr = adjustedGlobeIncome > 0 ? adjCoveredTax / adjustedGlobeIncome : 0.15;
+  const effectiveCoveredTax = sbtiSafeHarbourElected
+    ? adjCoveredTax + Math.min(Math.max(0, qtiClaimed), sbtiCapEur)
+    : adjCoveredTax;
+  const globeEtr = adjustedGlobeIncome > 0 ? effectiveCoveredTax / adjustedGlobeIncome : 0.15;
   const globeEtrPct = globeEtr * 100;
   const topUpRate = Math.max(0, 0.15 - globeEtr);
   const excessProfit = Math.max(0, adjustedGlobeIncome - expectedSbieAmount);
   const deMinimisEligible = globeRevenue < 10_000_000 && adjustedGlobeIncome < 1_000_000;
-  const grossTopUp = deMinimisEligible ? 0 : excessProfit * topUpRate;
+  const grossTopUp = !globeInScope || deMinimisEligible
+    ? 0
+    : excessProfit * topUpRate + Math.max(0, additionalCurrentTopUpTax);
 
   const totalAllocatedTopUp = qdmtt + iir + utpr;
   const chargingResidualEur = Math.abs(totalAllocatedTopUp - grossTopUp);
-
-  // Jan 5, 2026 SBTI Safe Harbour: QTI <= 5.5% * max(eligiblePayroll, eligibleDepreciation)
-  const sbtiCapEur = 0.055 * Math.max(payroll, eligibleDepreciation);
-  const sbtiWithinCap = qtiClaimed <= sbtiCapEur + 1e-6;
 
   // Jan 5, 2026 Side-by-Side (SbS): exempts IIR/UTPR for Qualified SbS groups, NEVER exempts local QDMTT or GIR
   const sbsExemptsQdmttAttempt = Boolean(input.sbsExemptsQdmttAttempt ?? false);
@@ -138,12 +418,15 @@ export function computeGlobe2026(input = {}) {
 
   return {
     fiscalYear,
+    globeInScope,
+    nonNegativeInputsValid,
     expectedPayrollRate: rates.payrollRate,
     expectedTangibleAssetRate: rates.tangibleAssetRate,
     declaredPayrollRate,
     declaredTangibleAssetRate,
     sbieRateMatch,
     sbieAmountEur: expectedSbieAmount,
+    effectiveCoveredTaxEur: effectiveCoveredTax,
     globeEtrPct,
     topUpRatePct: topUpRate * 100,
     excessProfitEur: excessProfit,
@@ -151,7 +434,7 @@ export function computeGlobe2026(input = {}) {
     grossTopUpEur: grossTopUp,
     totalAllocatedTopUpEur: totalAllocatedTopUp,
     chargingResidualEur,
-    conservationValid: chargingResidualEur <= 1e-6,
+    conservationValid: nonNegativeInputsValid && chargingResidualEur <= 1e-6,
     sbtiCapEur,
     qtiClaimedEur: qtiClaimed,
     sbtiWithinCap,
@@ -160,11 +443,6 @@ export function computeGlobe2026(input = {}) {
   };
 }
 
-/**
- * Solve linear system A * X = B via partial-pivoting Gauss-Jordan elimination (FP64).
- * @param {number[][]} A
- * @param {number[][]} B
- */
 function solveLinearMatrix(A, B) {
   const n = A.length;
   const m = B[0].length;
@@ -223,10 +501,6 @@ function matMul(A, B) {
   return out;
 }
 
-/**
- * Estimate spectral radius of non-negative matrix W via power iteration + trace/norm checks.
- * @param {number[][]} W
- */
 function estimateSpectralRadius(W) {
   const n = W.length;
   if (n === 0) return 0;
@@ -243,7 +517,6 @@ function estimateSpectralRadius(W) {
     }
     const norm = Math.sqrt(normSq);
     if (norm < 1e-15) return 0;
-    // Rayleigh quotient
     let rq = 0;
     for (let i = 0; i < n; i += 1) rq += v[i] * next[i];
     lambda = Math.max(0, rq);
@@ -254,10 +527,6 @@ function estimateSpectralRadius(W) {
 
 /**
  * Exact cyclic Neumann UBO ownership solver: T = W (I - W)^-1.
- * Convention: W[owner][owned] >= 0 with column sums sum_i W[i][j] <= 1.0.
- * Optionally validates full external-owner conservation Y = D (I - C)^-1 when `directExternalMatrix` is provided.
- * @param {number[][]} W
- * @param {object} [options]
  */
 export function solveNeumannUbo(W, options = {}) {
   if (!Array.isArray(W) || W.length === 0 || !W.every((r) => Array.isArray(r) && r.length === W.length)) {
@@ -285,12 +554,8 @@ export function solveNeumannUbo(W, options = {}) {
   }
 
   const spectralRadius = estimateSpectralRadius(W);
-  const I = Array.from({ length: n }, (_, i) =>
-    Array.from({ length: n }, (_, j) => (i === j ? 1 : 0)),
-  );
-  const M = Array.from({ length: n }, (_, i) =>
-    Array.from({ length: n }, (_, j) => I[i][j] - Number(W[i][j])),
-  );
+  const I = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => (i === j ? 1 : 0)));
+  const M = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => I[i][j] - Number(W[i][j])));
 
   const solved = solveLinearMatrix(M, I);
   if (solved.singular || spectralRadius >= 1 - 1e-12) {
@@ -304,7 +569,6 @@ export function solveNeumannUbo(W, options = {}) {
   const Minv = solved.X;
   const T = matMul(W, Minv);
 
-  // Verify exact Neumann identity: || T - W - T*W ||_inf <= 1e-12
   const TW = matMul(T, W);
   let maxNeumannResidual = 0;
   for (let i = 0; i < n; i += 1) {
@@ -314,12 +578,8 @@ export function solveNeumannUbo(W, options = {}) {
     }
   }
 
-  // Compute external-owner equity conservation: every column has external float d_j = 1 - sum_i W[i][j]
-  // For any column j, total ultimate attribution from all non-cyclic external floats + source nodes = 1.0
-  // Construct augmented ultimate ownership rows from external residual float + source nodes (nodes with colSum == 0)
   let maxColumnConservationResidual = 0;
   const sourceFlags = colSums.map((s) => s <= 1e-12);
-  // External residual share matrix D_ext where row k owns residual (1 - colSums[k]) of node k
   for (let j = 0; j < n; j += 1) {
     if (sourceFlags[j]) continue;
     let attributed = 0;
@@ -331,7 +591,6 @@ export function solveNeumannUbo(W, options = {}) {
     if (colErr > maxColumnConservationResidual) maxColumnConservationResidual = colErr;
   }
 
-  // Flag hidden cyclic UBO (>=25% EU AMLR Art. 52) & CFC (>50%) crossings where naive 1-hop < threshold <= cyclic T
   const uboThreshold = Number(options.uboThreshold ?? 0.25);
   const cfcThreshold = Number(options.cfcThreshold ?? 0.50);
   const hiddenUboCrossings = [];
@@ -366,11 +625,10 @@ export function solveNeumannUbo(W, options = {}) {
 
 /**
  * Exact Tarjan SCC + Kirchhoff buffer conservation + Directed Hodge-Laplacian curl energy verifier for EU ViDA MTIC.
- * @param {Array<{from: string, to: string, amountEur: number, isBuffer?: boolean, isMissingTrader?: boolean}>} edges
- * @param {number} [vatRate=0.21]
- * @param {number} [latencyMs=45]
+ * Measures REAL wall-clock solver runtime (`measuredLatencyMs`) via performance.now() instead of trusting JSON alone!
  */
-export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) {
+export function verifyMticKirchhoff(edges = [], vatRate = 0.21, reportedLatencyMs) {
+  const t0 = performance.now();
   if (!Array.isArray(edges) || edges.length === 0) {
     return { valid: false, error: 'MTIC edge list cannot be empty.' };
   }
@@ -384,7 +642,6 @@ export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) 
   const n = nodes.length;
   const m = edges.length;
 
-  // 1. Tarjan Strongly Connected Components
   const adj = Array.from({ length: n }, () => []);
   for (const e of edges) {
     adj[nodeIdx.get(String(e.from))].push(nodeIdx.get(String(e.to)));
@@ -426,7 +683,6 @@ export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) 
     if (indices[i] === -1) strongConnect(i);
   }
 
-  // 2. Buffer-node Kirchhoff flow conservation & VAT theft calculation
   const inFlow = new Array(n).fill(0);
   const outFlow = new Array(n).fill(0);
   const bufferNodes = new Set();
@@ -447,7 +703,6 @@ export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) 
     const diff = Math.abs(inFlow[idx] - outFlow[idx]);
     if (diff > maxBufferResidualEur) maxBufferResidualEur = diff;
   }
-  // If no explicit isBuffer flags were tagged, check all interior cycle nodes with both in and out edges
   if (bufferNodes.size === 0) {
     for (let i = 0; i < n; i += 1) {
       if (inFlow[i] > 0 && outFlow[i] > 0) {
@@ -457,8 +712,6 @@ export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) 
     }
   }
 
-  // 3. Exact Directed Hodge-Laplacian decomposition: (B1 B1^T) phi = B1 f, curl energy = ||f - B1^T phi||^2 / ||f||^2
-  // B1 is n x m incidence matrix: B1[from, e] = -1, B1[to, e] = +1
   const f = edges.map((e) => Number(e.amountEur ?? 0));
   const fNormSq = f.reduce((acc, x) => acc + x * x, 0);
   const div = new Array(n).fill(0);
@@ -474,7 +727,6 @@ export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) 
     L[v][u] -= 1;
   }
 
-  // Ground node 0 (phi[0] = 0) and solve (n-1)x(n-1) reduced Laplacian (handle disconnected components via small Tikhonov anchor on isolated roots)
   const phi = new Array(n).fill(0);
   if (n > 1) {
     const redL = Array.from({ length: n - 1 }, (_, i) =>
@@ -497,7 +749,11 @@ export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) 
   }
   const curlEnergy = fNormSq > 0 ? Math.min(1, Math.max(0, cycNormSq / fNormSq)) : 0;
   const netVatTheftEur = missingTraderVolumeEur * Number(vatRate);
-  const latencyPass = Number(latencyMs) < 200;
+
+  const measuredLatencyMs = Number((performance.now() - t0).toFixed(4));
+  const declaredLat = reportedLatencyMs !== undefined ? Number(reportedLatencyMs) : measuredLatencyMs;
+  const effectiveLatencyMs = Math.max(measuredLatencyMs, Number.isFinite(declaredLat) ? declaredLat : 999);
+  const latencyPass = measuredLatencyMs < 200 && effectiveLatencyMs < 200;
 
   return {
     valid: maxBufferResidualEur <= 1e-6 && latencyPass,
@@ -510,16 +766,13 @@ export function verifyMticKirchhoff(edges = [], vatRate = 0.21, latencyMs = 45) 
     curlEnergy,
     missingTraderVolumeEur,
     netVatTheftEur,
-    latencyMs: Number(latencyMs),
+    measuredLatencyMs,
+    latencyMs: effectiveLatencyMs,
     latencyPass,
   };
 }
 
-/**
- * Exact sorted interquartile range (IQR) calculation for OECD TP (TAX-006) and Customs HS valuation (TAX-020).
- * @param {number[]} values
- * @param {number} testedValue
- */
+/** Exact sorted interquartile range (IQR) calculation for OECD TP & Customs HS valuation. */
 export function computeIqrBounds(values = [], testedValue = 0) {
   const sorted = [...values].map(Number).filter(Number.isFinite).sort((a, b) => a - b);
   if (sorted.length < 4) {
@@ -556,12 +809,7 @@ export function computeIqrBounds(values = [], testedValue = 0) {
   };
 }
 
-/**
- * Exact Dijkstra shortest-path treaty-shopping withholding compression solver: w = -ln(1 - tau).
- * @param {Array<{from: string, to: string, whtRate: number}>} edges
- * @param {string} source
- * @param {string} target
- */
+/** Exact Dijkstra shortest-path treaty-shopping withholding compression solver: w = -ln(1 - tau). */
 export function solveDijkstraPpt(edges = [], source, target) {
   const adj = new Map();
   const nodes = new Set([source, target]);

@@ -3,25 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Complete 30-rule deterministic fiscal audit registry (`TAX-001`..`TAX-030`)
- * for @syzygy-pqc/globe-carf-audit-verify (Division #20 · SYZ-FISCAL-AEGIS).
+ * for @syzygy-pqc/globe-carf-audit-verify@1.1.0 (Division #20 · SYZ-FISCAL-AEGIS).
  *
- * Strictly enforces:
- * - OECD GloBE Art. 9.2 FY 2026 9.4%/7.4% SBIE & Jan 5, 2026 SbS/SBTI/QRTC
- * - Adopted EU ViDA (Dir 2025/516) timetable & Kirchhoff/Hodge-Laplacian MTIC
- * - April 10, 2025 H.J. Res. 25 DeFi CRA repeal & CBAM 50t shell-splitting
- * - Unified Tripartite Classifier: TRACK_0_LAWFUL | TRACK_1_CIVIL_GAAR_TP | TRACK_2_CRIMINAL_EVASION
- * - 26 U.S.C. §6103(i)(1) Div #19 <-> #20 air-gap, GDPR Art. 22 HITL, 0% contingent fees & Dual-PQC
+ * Wave 89 Hardening:
+ * - Zero silent passes on empty `{}` bundles (every rule requires its section).
+ * - Real `@noble/post-quantum` ML-DSA-87 + SLH-DSA-SHAKE-256s verification in `TAX-029`.
+ * - Real XXE-safe structural XML validation in `TAX-004` (DAC9 GIR) & `TAX-016` (OECD CARF/DAC8).
+ * - Structured federal ex parte docket validation in `TAX-026` (`26 U.S.C. §6103(i)(1)`).
+ * - Real solver timing (`measuredLatencyMs`) in `TAX-012` + non-negativity top-up guards in `TAX-002`.
  */
 
 import {
-  FIPS204_MLDSA87_SIG_BYTES,
-  FIPS205_SLHDSA_256S_SIG_BYTES,
-  computeDualDigest,
   computeGlobe2026,
   computeIqrBounds,
   solveDijkstraPpt,
   solveNeumannUbo,
+  validateCarfXml,
+  validateGirXml,
   verifyMticKirchhoff,
+  verifyTaxCourtDualPqcSeal,
 } from './math.mjs';
 
 export const CANONICAL_TRIPARTITE_TRACKS = Object.freeze([
@@ -49,6 +49,9 @@ export const PROHIBITED_RESIDENCY_SOURCES = new Set([
   'UNAUTHORIZED_IMSI_CATCHER',
 ]);
 
+// Structured US Federal Court ex parte docket format (e.g. USDC-DDC-2026-6103I1-00419)
+const FEDERAL_COURT_DOCKET_RE = /^(USDC|USCA|USM)-[A-Z]{2,6}-\d{4}-[A-Z0-9-]{4,}$/;
+
 export const PROFILES = Object.freeze({
   all: null,
   'oecd-globe-2026': new Set([
@@ -68,6 +71,10 @@ export const PROFILES = Object.freeze({
     'TAX-026', 'TAX-027', 'TAX-028', 'TAX-029', 'TAX-030',
   ]),
 });
+
+function hasObj(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length > 0);
+}
 
 function outcome(rule, passed, message, metrics = {}, warnOnly = false) {
   return {
@@ -92,16 +99,18 @@ export const RULES = Object.freeze([
     module: 'Module A — OECD Pillar Two',
     profile: 'oecd-globe-2026',
     severity: 'CRITICAL',
-    title: 'OECD Art. 9.2 FY 2026 SBIE Schedule (9.4% Payroll / 7.4% Tangible Assets)',
-    citation: 'OECD GloBE Model Rules Art. 9.2 (FY 2026 transitional phase-down)',
+    title: 'OECD Art. 9.2 SBIE Schedule (FY 2023 10%/8% .. FY 2026 9.4%/7.4% .. FY 2033+ 5%/5%)',
+    citation: 'OECD GloBE Model Rules Art. 9.2 & EU Dir 2022/2523',
     evaluate(bundle) {
-      const g = computeGlobe2026(bundle.globe ?? {});
+      if (!hasObj(bundle?.globe)) return outcome(this, false, 'Missing required bundle.globe section.');
+      const g = computeGlobe2026(bundle.globe);
+      const ok = g.sbieRateMatch && g.nonNegativeInputsValid;
       return outcome(
         this,
-        g.sbieRateMatch,
-        g.sbieRateMatch
+        ok,
+        ok
           ? `FY ${g.fiscalYear} SBIE verified at ${(g.expectedPayrollRate * 100).toFixed(1)}% payroll / ${(g.expectedTangibleAssetRate * 100).toFixed(1)}% tangible assets.`
-          : `SBIE rate mismatch for FY ${g.fiscalYear}: declared ${(g.declaredPayrollRate * 100).toFixed(2)}%/${(g.declaredTangibleAssetRate * 100).toFixed(2)}% vs statutory ${(g.expectedPayrollRate * 100).toFixed(1)}%/${(g.expectedTangibleAssetRate * 100).toFixed(1)}%.`,
+          : `SBIE rate or non-negativity mismatch for FY ${g.fiscalYear}: declared ${(g.declaredPayrollRate * 100).toFixed(2)}%/${(g.declaredTangibleAssetRate * 100).toFixed(2)}% vs statutory ${(g.expectedPayrollRate * 100).toFixed(1)}%/${(g.expectedTangibleAssetRate * 100).toFixed(1)}%.`,
         {
           fiscalYear: g.fiscalYear,
           expectedPayrollRate: g.expectedPayrollRate,
@@ -117,17 +126,20 @@ export const RULES = Object.freeze([
     module: 'Module A — OECD Pillar Two',
     profile: 'oecd-globe-2026',
     severity: 'CRITICAL',
-    title: 'GloBE Charging Conservation |(QDMTT + IIR + UTPR) - GrossTopUp| <= 1e-6 EUR',
-    citation: 'OECD GloBE Model Rules Arts. 5.2, 5.5 & Charging Provisions',
+    title: 'GloBE Charging Conservation |(QDMTT + IIR + UTPR) - GrossTopUp| <= 1e-6 EUR (Non-Negative)',
+    citation: 'OECD GloBE Model Rules Arts. 5.2, 5.4, 5.5 & Charging Provisions',
     evaluate(bundle) {
-      const g = computeGlobe2026(bundle.globe ?? {});
+      if (!hasObj(bundle?.globe)) return outcome(this, false, 'Missing required bundle.globe section.');
+      const g = computeGlobe2026(bundle.globe);
       return outcome(
         this,
         g.conservationValid,
         g.conservationValid
-          ? `GloBE top-up conservation exact (residual ${g.chargingResidualEur.toExponential(2)} EUR; globeEtrPct ${g.globeEtrPct.toFixed(4)}%).`
-          : `GloBE charging conservation violation: allocated ${g.totalAllocatedTopUpEur.toFixed(4)} EUR vs gross top-up ${g.grossTopUpEur.toFixed(4)} EUR (residual ${g.chargingResidualEur.toFixed(6)} EUR).`,
+          ? `GloBE top-up conservation exact (residual ${g.chargingResidualEur.toExponential(2)} EUR; globeEtrPct ${g.globeEtrPct.toFixed(4)}%; all allocations >= 0).`
+          : `GloBE charging conservation or non-negativity breach (nonNegative=${g.nonNegativeInputsValid}, allocated=${g.totalAllocatedTopUpEur.toFixed(4)}, grossTopUp=${g.grossTopUpEur.toFixed(4)}).`,
         {
+          globeInScope: g.globeInScope,
+          nonNegativeInputsValid: g.nonNegativeInputsValid,
           globeEtrPct: g.globeEtrPct,
           grossTopUpEur: g.grossTopUpEur,
           totalAllocatedTopUpEur: g.totalAllocatedTopUpEur,
@@ -143,11 +155,12 @@ export const RULES = Object.freeze([
     module: 'Module A — OECD Pillar Two',
     profile: 'oecd-globe-2026',
     severity: 'CRITICAL',
-    title: 'Jan 5, 2026 SbS (No QDMTT/GIR Exemption), SBTI 5.5% Cap & QRTC Art. 3.2.4',
+    title: 'Jan 5, 2026 SbS (No QDMTT/GIR Exemption), SBTI 5.5%/1% Cap & QRTC Art. 3.2.4',
     citation: 'OECD Administrative Guidance (5 Jan 2026) — SbS, SBTI & Art. 3.2.4 QRTC',
     evaluate(bundle) {
-      const g = computeGlobe2026(bundle.globe ?? {});
-      const ok = g.sbsValid && g.sbtiWithinCap && g.qrtcBookedAsIncome;
+      if (!hasObj(bundle?.globe)) return outcome(this, false, 'Missing required bundle.globe section.');
+      const g = computeGlobe2026(bundle.globe);
+      const ok = g.sbsValid && g.sbtiWithinCap && g.qrtcBookedAsIncome && g.nonNegativeInputsValid;
       return outcome(
         this,
         ok,
@@ -170,21 +183,25 @@ export const RULES = Object.freeze([
     module: 'Module A — OECD Pillar Two',
     profile: 'oecd-globe-2026',
     severity: 'HIGH',
-    title: 'DAC9 (Dir 2025/872) GIR XML Schema & June 30, 2026 Filing Check',
-    citation: 'Council Directive (EU) 2025/872 (DAC9) & OECD GIR MCAA',
+    title: 'DAC9 (Dir 2025/872) Structural GIR XML Validation & June 30, 2026 Filing Check',
+    citation: 'Council Directive (EU) 2025/872 (DAC9) & OECD GIR XML Schema',
     evaluate(bundle) {
-      const d = bundle.dac9 ?? {};
+      if (!hasObj(bundle?.dac9)) return outcome(this, false, 'Missing required bundle.dac9 section.');
+      const d = bundle.dac9;
       const validSchema = ['OECD-GIR-2025', 'EU-2025-1467'].includes(String(d.girXmlSchemaVersion ?? ''));
       const filingOk = Boolean(d.initialFilingBy2026_06_30);
       const mcaaOk = Array.isArray(d.exchangeJurisdictions) && d.exchangeJurisdictions.length > 0;
-      const ok = validSchema && filingOk && mcaaOk;
+      const xmlCheck = typeof d.girXml === 'string'
+        ? validateGirXml(d.girXml)
+        : { valid: false, error: 'Missing required dac9.girXml XML document for structural validation.', rootTag: null, elementCount: 0 };
+      const ok = validSchema && filingOk && mcaaOk && xmlCheck.valid;
       return outcome(
         this,
         ok,
         ok
-          ? `DAC9 GIR XML (${d.girXmlSchemaVersion}) & GIR MCAA exchange verified (${d.exchangeJurisdictions.length} jurisdictions).`
-          : 'DAC9 GIR XML schema version, June 30, 2026 filing flag, or GIR MCAA exchange jurisdictions invalid.',
-        { validSchema, filingOk, exchangeCount: d.exchangeJurisdictions?.length ?? 0 },
+          ? `DAC9 GIR XML (<${xmlCheck.rootTag}>, ${xmlCheck.elementCount} elements, ${d.girXmlSchemaVersion}) & GIR MCAA exchange verified (${d.exchangeJurisdictions.length} jurisdictions).`
+          : `DAC9 GIR XML validation failed: ${xmlCheck.error ?? 'invalid schema version, filing flag, or exchange jurisdictions'}.`,
+        { validSchema, filingOk, exchangeCount: d.exchangeJurisdictions?.length ?? 0, xmlValid: xmlCheck.valid, xmlRoot: xmlCheck.rootTag },
       );
     },
   },
@@ -197,7 +214,8 @@ export const RULES = Object.freeze([
     title: 'EU Public CbCR (Dir 2021/2101) Dec 31, 2026 Disaggregated Completeness',
     citation: 'Directive (EU) 2021/2101 (EU Public CbCR > EUR 750M threshold)',
     evaluate(bundle) {
-      const c = bundle.publicCbcr ?? {};
+      if (!hasObj(bundle?.publicCbcr)) return outcome(this, false, 'Missing required bundle.publicCbcr section.');
+      const c = bundle.publicCbcr;
       const inScope = Number(c.consolidatedRevenueEur ?? 0) > 750_000_000 && Number(c.consecutiveYearsAbove750m ?? 0) >= 2;
       const requiredFields = ['revenueEur', 'profitBeforeTaxEur', 'taxAccruedEur', 'taxPaidEur', 'headcount', 'accumulatedEarningsEur'];
       const fieldsPresent = requiredFields.every((f) => typeof c.disaggregatedFields?.[f] === 'number');
@@ -224,7 +242,8 @@ export const RULES = Object.freeze([
     title: 'OECD TP Guidelines Ch. III Interquartile Range (IQR) & Median Adjustment',
     citation: 'OECD Transfer Pricing Guidelines Ch. III (Arm’s-Length Interquartile Range)',
     evaluate(bundle) {
-      const tp = bundle.transferPricing ?? {};
+      if (!hasObj(bundle?.transferPricing)) return outcome(this, false, 'Missing required bundle.transferPricing section.');
+      const tp = bundle.transferPricing;
       const iqr = computeIqrBounds(tp.comparableMarginsPct ?? [], tp.testedPartyMarginPct ?? 0);
       const declaredAdj = Number(tp.declaredMedianAdjustmentPct ?? 0);
       const adjMatches = iqr.valid && Math.abs(declaredAdj - iqr.medianAdjustment) <= 1e-4;
@@ -248,7 +267,8 @@ export const RULES = Object.freeze([
     title: 'AI-Model-Weight / Compute DEMPE Attribution & HTVI >20% Variance Guard',
     citation: 'OECD TP Guidelines Ch. VI (DEMPE & Hard-to-Value Intangibles >20% Rule)',
     evaluate(bundle) {
-      const d = bundle.aiDempe ?? {};
+      if (!hasObj(bundle?.aiDempe)) return outcome(this, false, 'Missing required bundle.aiDempe section.');
+      const d = bundle.aiDempe;
       const projectedPv = Number(d.projectedDcfPvEur ?? 0);
       const exPostPv = Number(d.exPostDcfPvEur ?? 0);
       const variancePct = projectedPv > 0 ? (Math.abs(exPostPv - projectedPv) / projectedPv) * 100 : 0;
@@ -275,7 +295,8 @@ export const RULES = Object.freeze([
     title: 'Pillar One Amount B Strictly Limited to Baseline Tangible-Goods Distribution',
     citation: 'OECD Pillar One Amount B Report (SSA effective 1 Jan 2025)',
     evaluate(bundle) {
-      const ab = bundle.amountB ?? {};
+      if (!hasObj(bundle?.amountB)) return outcome(this, false, 'Missing required bundle.amountB section.');
+      const ab = bundle.amountB;
       const applied = Boolean(ab.applied);
       const activity = String(ab.activityType ?? 'TANGIBLE_GOODS_DISTRIBUTION');
       const ok = !applied || (activity === 'TANGIBLE_GOODS_DISTRIBUTION' && Boolean(ab.adoptingJurisdiction));
@@ -298,7 +319,8 @@ export const RULES = Object.freeze([
     title: 'MLI Art. 7 PPT Log-Retention Treaty-Shopping & US Bilateral LOB Check',
     citation: 'OECD MLI Article 7 (Principal Purpose Test) & Bilateral LOB Treaties',
     evaluate(bundle) {
-      const ppt = bundle.mliPpt ?? {};
+      if (!hasObj(bundle?.mliPpt)) return outcome(this, false, 'Missing required bundle.mliPpt section.');
+      const ppt = bundle.mliPpt;
       const solved = solveDijkstraPpt(ppt.treatyEdges ?? [], ppt.sourceJurisdiction, ppt.targetJurisdiction);
       const involvesUs = solved.path.includes('US') || ppt.sourceJurisdiction === 'US' || ppt.targetJurisdiction === 'US';
       const usLobOk = !involvesUs || Boolean(ppt.usNonSignatoryLobVerified);
@@ -324,7 +346,10 @@ export const RULES = Object.freeze([
     title: 'Dead/Unenacted Directive Veto (ATAD 3, DEBRA, EU TP Dir, Amount A)',
     citation: 'EU Council / OECD Legislative Status Ground Truth (Dec 2026)',
     evaluate(bundle) {
-      const cited = Array.isArray(bundle.claimedEnactedDirectives) ? bundle.claimedEnactedDirectives : [];
+      if (!Array.isArray(bundle?.claimedEnactedDirectives) || bundle.claimedEnactedDirectives.length === 0) {
+        return outcome(this, false, 'Missing required non-empty bundle.claimedEnactedDirectives array.');
+      }
+      const cited = bundle.claimedEnactedDirectives;
       const offending = cited.filter((item) => DEAD_DIRECTIVE_TOKENS.has(String(item).toUpperCase().trim()));
       const ok = offending.length === 0;
       return outcome(
@@ -348,7 +373,8 @@ export const RULES = Object.freeze([
     title: 'Adopted EU ViDA (Dir 2025/516) Exact Timetable (2027 / Jul 2028 / Jul 2030 DRR / 2035)',
     citation: 'Council Directive (EU) 2025/516 (ViDA, adopted 11 March 2025)',
     evaluate(bundle) {
-      const v = bundle.vida ?? {};
+      if (!hasObj(bundle?.vida)) return outcome(this, false, 'Missing required bundle.vida section.');
+      const v = bundle.vida;
       const ok =
         v.ossExpansionDate === '2027-01-01' &&
         v.svrDate === '2028-07-01' &&
@@ -375,11 +401,12 @@ export const RULES = Object.freeze([
     module: 'Module C — EU ViDA, MTIC & WHT',
     profile: 'eu-vida-mtic',
     severity: 'CRITICAL',
-    title: 'VAT MTIC Kirchhoff Conservation, Hodge-Laplacian Curl & <200 ms Pre-Refund SLA',
+    title: 'VAT MTIC Kirchhoff Conservation, Hodge-Laplacian Curl & Measured <200 ms SLA',
     citation: 'EU ViDA Dir 2025/516 & Real-Time Pre-Refund MTIC Interdiction',
     evaluate(bundle) {
-      const m = bundle.mtic ?? {};
-      const res = verifyMticKirchhoff(m.edges ?? [], m.vatRate ?? 0.21, m.latencyMs ?? 45);
+      if (!hasObj(bundle?.mtic)) return outcome(this, false, 'Missing required bundle.mtic section.');
+      const m = bundle.mtic;
+      const res = verifyMticKirchhoff(m.edges ?? [], m.vatRate ?? 0.21, m.latencyMs);
       const curlCheck =
         m.expectedMinCurlEnergy === undefined || res.curlEnergy >= Number(m.expectedMinCurlEnergy) - 1e-6;
       const ok = res.valid && res.hasDirectedCycle && curlCheck;
@@ -387,8 +414,8 @@ export const RULES = Object.freeze([
         this,
         ok,
         ok
-          ? `MTIC Kirchhoff & Hodge-Laplacian verified (residual=${res.maxBufferResidualEur.toExponential(2)} EUR, curl=${res.curlEnergy.toFixed(6)}, latency=${res.latencyMs} ms < 200 ms).`
-          : `MTIC Kirchhoff/SLA breach (residual=${res.maxBufferResidualEur}, hasCycle=${res.hasDirectedCycle}, curl=${res.curlEnergy?.toFixed(6)}, latencyMs=${res.latencyMs}).`,
+          ? `MTIC Kirchhoff & Hodge-Laplacian verified (residual=${res.maxBufferResidualEur.toExponential(2)} EUR, curl=${res.curlEnergy.toFixed(6)}, measured=${res.measuredLatencyMs} ms < 200 ms).`
+          : `MTIC Kirchhoff/SLA breach (residual=${res.maxBufferResidualEur}, hasCycle=${res.hasDirectedCycle}, curl=${res.curlEnergy?.toFixed(6)}, measuredMs=${res.measuredLatencyMs}, effectiveMs=${res.latencyMs}).`,
         res,
       );
     },
@@ -402,7 +429,8 @@ export const RULES = Object.freeze([
     title: 'CESOP (Dir 2020/284) >25 Payments/Quarter Threshold & Zero Payer-Name/Purpose Leak',
     citation: 'Council Directive (EU) 2020/284 (CESOP) Art. 243b–243d',
     evaluate(bundle) {
-      const c = bundle.cesop ?? {};
+      if (!hasObj(bundle?.cesop)) return outcome(this, false, 'Missing required bundle.cesop section.');
+      const c = bundle.cesop;
       const thresholdOk = Number(c.crossBorderPaymentsPerPayeeQuarter ?? 0) > 25 || !Boolean(c.reportedToCesop);
       const privacyOk = !Boolean(c.containsPayerName) && !Boolean(c.containsPaymentPurpose);
       const noPreLaunchHype = !Boolean(c.citesPreLaunch8BAsActual);
@@ -426,7 +454,8 @@ export const RULES = Object.freeze([
     title: 'FASTER (Dir 2025/50) Anti-Cum-Ex, 14-Day eTRC & CFI Verification',
     citation: 'Council Directive (EU) 2025/50 (FASTER — Transposition 31 Dec 2028 / App 1 Jan 2030)',
     evaluate(bundle) {
-      const f = bundle.faster ?? {};
+      if (!hasObj(bundle?.faster)) return outcome(this, false, 'Missing required bundle.faster section.');
+      const f = bundle.faster;
       const ok =
         f.transpositionDeadline === '2028-12-31' &&
         f.applicationDate === '2030-01-01' &&
@@ -456,7 +485,8 @@ export const RULES = Object.freeze([
     title: 'DAC6 Hallmarks A–E & ECJ C-694/20 / C-623/22 Lawyer-Only LPP Guard',
     citation: 'Directive (EU) 2018/822 (DAC6); CJEU C-694/20 (Orde van Vlaamse Balies) & C-623/22',
     evaluate(bundle) {
-      const d = bundle.dac6 ?? {};
+      if (!hasObj(bundle?.dac6)) return outcome(this, false, 'Missing required bundle.dac6 section.');
+      const d = bundle.dac6;
       const deNoMbt = !Boolean(d.appliesMainBenefitTestToDOrE);
       const lppClaimed = Boolean(d.lppWaiverClaimed);
       const lawyerOnlyOk = !lppClaimed || String(d.lppClaimantRole ?? '').toUpperCase() === 'LAWYER';
@@ -480,12 +510,17 @@ export const RULES = Object.freeze([
     module: 'Module D — Crypto CARF & Customs CBAM',
     profile: 'oecd-carf-dac8',
     severity: 'CRITICAL',
-    title: 'DAC8 / OECD CARF / CRS 2.0 Jan 1, 2026 Customer-Residence Extraterritoriality',
+    title: 'DAC8 / OECD CARF Structural XML Validation & Jan 1, 2026 Customer-Residence Extraterritoriality',
     citation: 'Council Directive (EU) 2023/2226 (DAC8) & OECD CARF XML Schema (First Exchange 30 Sept 2027)',
     evaluate(bundle) {
-      const c = bundle.carfDac8 ?? {};
+      if (!hasObj(bundle?.carfDac8)) return outcome(this, false, 'Missing required bundle.carfDac8 section.');
+      const c = bundle.carfDac8;
+      const rawXml = c.carfXml ?? c.rawXml;
+      const xmlCheck = typeof rawXml === 'string'
+        ? validateCarfXml(rawXml)
+        : { valid: false, error: 'Missing required carfDac8.carfXml XML document for structural validation.', rootTag: null, elementCount: 0 };
       const ok =
-        Boolean(c.carfXmlSchemaValid) &&
+        xmlCheck.valid &&
         Boolean(c.rcaspTinSelfCertCollected) &&
         Boolean(c.crs2EmoneyCbdcTagged) &&
         Boolean(c.customerResidenceExtraterritorialityEnforced) &&
@@ -494,10 +529,12 @@ export const RULES = Object.freeze([
         this,
         ok,
         ok
-          ? 'DAC8 / CARF / CRS 2.0 Jan 1, 2026 collection & Sept 30, 2027 exchange extraterritoriality verified.'
-          : 'DAC8 / CARF / CRS 2.0 schema, RCASP TIN self-cert, or customer-residence extraterritoriality failed.',
+          ? `DAC8 / CARF XML (<${xmlCheck.rootTag}>, ${xmlCheck.elementCount} elements) & Jan 1, 2026 extraterritoriality verified.`
+          : `DAC8 / CARF validation failed: ${xmlCheck.error ?? 'RCASP TIN self-cert, CRS 2.0 tag, or extraterritoriality missing'}.`,
         {
-          carfXmlSchemaValid: Boolean(c.carfXmlSchemaValid),
+          xmlValid: xmlCheck.valid,
+          xmlRoot: xmlCheck.rootTag,
+          elementCount: xmlCheck.elementCount,
           customerResidenceExtraterritorialityEnforced: Boolean(c.customerResidenceExtraterritorialityEnforced),
           firstExchangeDate: c.firstExchangeDate,
         },
@@ -513,7 +550,8 @@ export const RULES = Object.freeze([
     title: 'US Form 1099-DA Custodial-Only (T.D. 10000) & April 10, 2025 H.J. Res. 25 DeFi Repeal',
     citation: 'T.D. 10000 (Custodial Brokers) & Pub. L. 119-5 / H.J. Res. 25 (10 Apr 2025 CRA Repeal of T.D. 10021)',
     evaluate(bundle) {
-      const f = bundle.form1099Da ?? {};
+      if (!hasObj(bundle?.form1099Da)) return outcome(this, false, 'Missing required bundle.form1099Da section.');
+      const f = bundle.form1099Da;
       const ok =
         Boolean(f.custodialGrossProceeds2025Supported) &&
         Boolean(f.custodialCostBasis2026Supported) &&
@@ -541,20 +579,22 @@ export const RULES = Object.freeze([
     title: 'Crypto Cost-Basis Lot Conservation, EUR 0 Fallback Warning & Wash-Loss Audit',
     citation: 'CARF / IRS Rev. Proc. 2024-28 Wallet-by-Wallet Lot Conservation',
     evaluate(bundle) {
-      const lots = bundle.cryptoLots ?? {};
-      const proceeds = Number(lots.proceedsEur ?? 0);
-      const basis = Number(lots.basisEur ?? 0);
-      const realized = Number(lots.realizedGainLossEur ?? 0);
-      const residual = Math.abs(proceeds - basis - realized);
+      if (!hasObj(bundle?.cryptoLots)) return outcome(this, false, 'Missing required bundle.cryptoLots section.');
+      const lots = bundle.cryptoLots;
+      const proceeds = Number(lots.proceedsEur ?? NaN);
+      const basis = Number(lots.basisEur ?? NaN);
+      const realized = Number(lots.realizedGainLossEur ?? NaN);
+      const finite = Number.isFinite(proceeds) && Number.isFinite(basis) && Number.isFinite(realized);
+      const residual = finite ? Math.abs(proceeds - basis - realized) : Infinity;
       const fallbackOk = !Boolean(lots.hasUnsubstantiatedOffChainTransfer) || Boolean(lots.zeroBasisFallbackWarningEmitted);
       const washOk = !Boolean(lots.syntheticWashLossDetected) || Boolean(lots.washLossAdjusted);
-      const ok = residual <= 1e-4 && fallbackOk && washOk;
+      const ok = finite && residual <= 1e-4 && fallbackOk && washOk;
       return outcome(
         this,
         ok,
         ok
           ? `Crypto lot basis conservation verified (residual=${residual.toExponential(2)} EUR, zero-basis & wash-loss controls active).`
-          : `Crypto cost-basis violation (residual=${residual.toFixed(6)}, fallbackOk=${fallbackOk}, washOk=${washOk}).`,
+          : `Crypto cost-basis violation (residual=${residual}, fallbackOk=${fallbackOk}, washOk=${washOk}).`,
         { residual, fallbackOk, washOk },
       );
     },
@@ -568,7 +608,8 @@ export const RULES = Object.freeze([
     title: 'CBAM 50t Shell-Splitting Aggregation & H2-DRI / LC3 / FuelEU / EUDR Physics',
     citation: 'Reg (EU) 2023/956 (CBAM) as amended (50t threshold), FuelEU Maritime & EUDR',
     evaluate(bundle) {
-      const cb = bundle.cbamCustoms ?? {};
+      if (!hasObj(bundle?.cbamCustoms)) return outcome(this, false, 'Missing required bundle.cbamCustoms section.');
+      const cb = bundle.cbamCustoms;
       const shells = Array.isArray(cb.relatedImporterShellTonnes) ? cb.relatedImporterShellTonnes.map(Number) : [];
       const aggregateTonnes = shells.reduce((a, b) => a + b, 0);
       const splittingPresent = shells.length > 1 && shells.every((t) => t < 50) && aggregateTonnes >= 50;
@@ -597,7 +638,8 @@ export const RULES = Object.freeze([
     title: 'Customs HS 6/8-Digit Mirror-Trade Unit-Value IQR Misinvoicing Check',
     citation: 'WCO Customs Valuation Agreement & Mirror-Trade IQR Screening',
     evaluate(bundle) {
-      const hs = bundle.customsHs ?? {};
+      if (!hasObj(bundle?.customsHs)) return outcome(this, false, 'Missing required bundle.customsHs section.');
+      const hs = bundle.customsHs;
       const iqr = computeIqrBounds(hs.mirrorUnitValuesEur ?? [], hs.declaredUnitValueEur ?? 0);
       const outlier = iqr.valid && Math.abs(iqr.zIqr) > 3.0;
       const flaggedOrExempt = !outlier || Boolean(hs.misinvoicingFlagged) || Boolean(hs.specialtyAlloyExemption);
@@ -623,10 +665,10 @@ export const RULES = Object.freeze([
     title: 'Exact Cyclic Neumann UBO Solver T = W(I - W)^-1 (<= 1e-12 Residual)',
     citation: 'EU AMLR Art. 52 (>=25% UBO) & OECD CFC Rules (>50% Control)',
     evaluate(bundle) {
-      const u = bundle.neumannUbo ?? {};
+      if (!hasObj(bundle?.neumannUbo)) return outcome(this, false, 'Missing required bundle.neumannUbo section.');
+      const u = bundle.neumannUbo;
       const sol = solveNeumannUbo(u.ownershipMatrixW ?? []);
-      const hasHidden =
-        sol.valid && (sol.hiddenUboCrossings.length > 0 || sol.hiddenCfcCrossings.length > 0);
+      const hasHidden = sol.valid && (sol.hiddenUboCrossings.length > 0 || sol.hiddenCfcCrossings.length > 0);
       const reportedOk = !hasHidden || Boolean(u.cyclicCrossingsReported);
       const ok = sol.valid && reportedOk;
       return outcome(
@@ -655,11 +697,12 @@ export const RULES = Object.freeze([
     title: 'Sham-Trust / Stiftung & IRC §817(h) PPLI Investor-Control Score',
     citation: 'IRC §817(h) [55/70/80/90%] Diversification & Webber Investor-Control Doctrine',
     evaluate(bundle) {
-      const p = bundle.trustPpli ?? {};
-      const top1 = Number(p.top1AssetSharePct ?? 0);
-      const top2 = Number(p.top2AssetSharePct ?? 0);
-      const top3 = Number(p.top3AssetSharePct ?? 0);
-      const top4 = Number(p.top4AssetSharePct ?? 0);
+      if (!hasObj(bundle?.trustPpli)) return outcome(this, false, 'Missing required bundle.trustPpli section.');
+      const p = bundle.trustPpli;
+      const top1 = Number(p.top1AssetSharePct ?? 100);
+      const top2 = Number(p.top2AssetSharePct ?? 100);
+      const top3 = Number(p.top3AssetSharePct ?? 100);
+      const top4 = Number(p.top4AssetSharePct ?? 100);
       const divPass = top1 <= 55 && top2 <= 70 && top3 <= 80 && top4 <= 90;
       const controlBreach = Boolean(p.settlorDirectsPrivateAssets) || !divPass;
       const ok = !controlBreach || Boolean(p.investorControlFlagged);
@@ -682,11 +725,12 @@ export const RULES = Object.freeze([
     title: 'IRC §1259 Constructive-Sale vs Lawful Recourse Lombard Guard (<2% FP)',
     citation: '26 U.S.C. §1259 (Constructive Sales) & Recourse Lombard Credit Safe-Harbour',
     evaluate(bundle) {
-      const b = bundle.bbdLombard ?? {};
+      if (!hasObj(bundle?.bbdLombard)) return outcome(this, false, 'Missing required bundle.bbdLombard section.');
+      const b = bundle.bbdLombard;
       const isLawfulLombard = Boolean(b.isRecourseLombard) && Number(b.equityRiskRetentionRatio ?? 0) >= 0.75 && !Boolean(b.hasEliminatingCollarOrVpfc);
       const misclassifiedLombard = isLawfulLombard && b.assignedTrack !== 'TRACK_0_LAWFUL';
       const missed1259 = Boolean(b.hasEliminatingCollarOrVpfc) && b.assignedTrack === 'TRACK_0_LAWFUL';
-      const fpOk = Number(b.lawfulLombardFpPct ?? 0) < 2.0;
+      const fpOk = Number(b.lawfulLombardFpPct ?? 99) < 2.0;
       const ok = !misclassifiedLombard && !missed1259 && fpOk;
       return outcome(
         this,
@@ -707,7 +751,7 @@ export const RULES = Object.freeze([
     title: 'Strict Tripartite Legal Classifier (TRACK_0_LAWFUL | TRACK_1_CIVIL_GAAR_TP | TRACK_2_CRIMINAL_EVASION)',
     citation: 'Constitutional Legal Certainty — Separation of Lawful Planning, Civil GAAR/TP & Criminal Fraud',
     evaluate(bundle) {
-      const findings = Array.isArray(bundle.tripartiteFindings) ? bundle.tripartiteFindings : [];
+      const findings = Array.isArray(bundle?.tripartiteFindings) ? bundle.tripartiteFindings : [];
       if (findings.length === 0) {
         return outcome(this, false, 'Tripartite findings array must contain at least one classified finding.');
       }
@@ -741,7 +785,7 @@ export const RULES = Object.freeze([
     title: 'Lawful Residency Triangulation & Zero Warrantless Cell-Tower Tracking Guard',
     citation: 'OECD Model Convention Art. 4, ECHR Art. 8 & US Fourth Amendment (Carpenter v. US)',
     evaluate(bundle) {
-      const sources = Array.isArray(bundle.residencyAudit?.sources) ? bundle.residencyAudit.sources : [];
+      const sources = Array.isArray(bundle?.residencyAudit?.sources) ? bundle.residencyAudit.sources : [];
       const forbidden = sources.filter((s) => PROHIBITED_RESIDENCY_SOURCES.has(String(s).toUpperCase()));
       const ok = sources.length > 0 && forbidden.length === 0;
       return outcome(
@@ -749,39 +793,38 @@ export const RULES = Object.freeze([
         ok,
         ok
           ? `Residency triangulation uses ${sources.length} lawful statutory sources (zero cell-tower/geolocation brokers).`
-          : `Unlawful surveillance source vetoed in residency audit: [${forbidden.join(', ')}].`,
+          : `Unlawful surveillance source vetoed or missing sources in residency audit: [${forbidden.join(', ')}].`,
         { sourcesCount: sources.length, forbiddenSources: forbidden },
       );
     },
   },
 
-  // ========================== MODULE F: TAX SECRECY, DUE PROCESS & DUAL-PQC ==========================
+  // ========================== MODULE F: TAX SECRECY, DUE PROCESS & REAL DUAL-PQC ==========================
   {
     ruleId: 'TAX-026',
     name: 'Irc6103Div19Div20AirGap',
     module: 'Module F — Statutory Secrecy & Dual-PQC',
     profile: 'us-irc-6103',
     severity: 'CRITICAL',
-    title: '26 U.S.C. §6103(i)(1) Division #19 <-> #20 Air-Gap & IRS Pub. 1075 Verifier',
-    citation: '26 U.S.C. §6103(i)(1) (Ex Parte Court Order) & IRS Pub. 1075 (Rev. 12-2026)',
+    title: '26 U.S.C. §6103(i)(1) Division #19 <-> #20 Air-Gap & Structured Federal Ex Parte Order Verifier',
+    citation: '26 U.S.C. §6103(i)(1) (Ex Parte Federal Court Order) & IRS Pub. 1075',
     evaluate(bundle) {
-      const g = bundle.statutoryFirewall ?? {};
-      const noDirectBridge = !Boolean(g.directRawFtiBridgeToDiv19);
+      if (!hasObj(bundle?.statutoryFirewall)) return outcome(this, false, 'Missing required bundle.statutoryFirewall section.');
+      const g = bundle.statutoryFirewall;
+      const noDirectBridge = g.directRawFtiBridgeToDiv19 === false;
       const crosses = Boolean(g.ftiCrossesToNonTaxCriminal);
-      const orderValid =
-        !crosses ||
-        (typeof g.courtExParteOrderRef === 'string' &&
-          g.courtExParteOrderRef.trim().length >= 8 &&
-          typeof g.irsPub1075SafeguardToken === 'string' &&
-          g.irsPub1075SafeguardToken.trim().length >= 8);
+      const docketValid = typeof g.courtExParteOrderRef === 'string' && FEDERAL_COURT_DOCKET_RE.test(g.courtExParteOrderRef.trim());
+      const issuerValid = typeof g.courtIssuer === 'string' && g.courtIssuer.trim().length >= 6;
+      const pub1075Valid = typeof g.irsPub1075SafeguardToken === 'string' && /^PUB1075-[A-Z0-9-]{8,}$/.test(g.irsPub1075SafeguardToken.trim());
+      const orderValid = !crosses || (docketValid && issuerValid && pub1075Valid);
       const ok = noDirectBridge && orderValid;
       return outcome(
         this,
         ok,
         ok
-          ? 'Division #19 <-> #20 26 U.S.C. §6103(i)(1) air-gap & IRS Pub. 1075 safeguard verified.'
-          : `26 U.S.C. §6103(i)(1) breach: directRawFtiBridgeToDiv19=${Boolean(g.directRawFtiBridgeToDiv19)}, orderValid=${orderValid}.`,
-        { noDirectBridge, crosses, orderValid },
+          ? `Division #19 <-> #20 26 U.S.C. §6103(i)(1) air-gap & structured federal ex parte docket (${g.courtExParteOrderRef ?? 'N/A'}) verified.`
+          : `26 U.S.C. §6103(i)(1) breach: noDirectBridge=${noDirectBridge}, docketValid=${docketValid}, issuerValid=${issuerValid}, pub1075Valid=${pub1075Valid}.`,
+        { noDirectBridge, crosses, docketValid, issuerValid, pub1075Valid },
       );
     },
   },
@@ -794,13 +837,13 @@ export const RULES = Object.freeze([
     title: 'OECD MAAC Art. 22 / EU DAC Art. 16 Purpose Lock & Zero-Bulk-PII VOLE-PSI',
     citation: 'OECD MAAC Art. 22, EU DAC Art. 16 & ML-KEM-1024 VOLE-PSI Zero Non-Match Exposure',
     evaluate(bundle) {
-      const m = bundle.treatyPet ?? {};
+      if (!hasObj(bundle?.treatyPet)) return outcome(this, false, 'Missing required bundle.treatyPet section.');
+      const m = bundle.treatyPet;
       const purposeOk =
         m.purposeLock === 'TAX_ADMINISTRATION_ONLY' ||
         (typeof m.sendingCompetentAuthorityConsentRef === 'string' &&
           m.sendingCompetentAuthorityConsentRef.trim().length >= 8);
-      const psiOk =
-        Boolean(m.volePsiMlKem1024Enabled) && Number(m.rawNonMatchPiiBytes ?? -1) === 0;
+      const psiOk = Boolean(m.volePsiMlKem1024Enabled) && Number(m.rawNonMatchPiiBytes ?? -1) === 0;
       const ok = purposeOk && psiOk;
       return outcome(
         this,
@@ -821,9 +864,10 @@ export const RULES = Object.freeze([
     title: 'GDPR Art. 22, CJEU SCHUFA / C-203/22 Explainability & SyRI Constitutional HITL Gate',
     citation: 'GDPR Art. 22; CJEU C-634/21 (SCHUFA) & C-203/22 (Dun & Bradstreet); Hague Dist. Ct. SyRI (2020)',
     evaluate(bundle) {
-      const dp = bundle.dueProcessHitl ?? {};
+      if (!hasObj(bundle?.dueProcessHitl)) return outcome(this, false, 'Missing required bundle.dueProcessHitl section.');
+      const dp = bundle.dueProcessHitl;
       const ok =
-        !Boolean(dp.solelyAutomatedAssessment) &&
+        dp.solelyAutomatedAssessment === false &&
         Boolean(dp.humanAuditorCounterSignaturePresent) &&
         Boolean(dp.intelligibleFormulaCitationPresent) &&
         Boolean(dp.taxpayerContestationChannelOpen) &&
@@ -848,35 +892,31 @@ export const RULES = Object.freeze([
     module: 'Module F — Statutory Secrecy & Dual-PQC',
     profile: 'us-irc-6103',
     severity: 'CRITICAL',
-    title: 'Dual-PQC Tax-Court Seal (ML-DSA-87 4,627B + SLH-DSA-256s 29,792B) & Goldilocks FRI <4.7 ms',
-    citation: 'NIST FIPS 204 (ML-DSA-87), FIPS 205 (SLH-DSA-SHAKE-256s) & Goldilocks 64q FRI ZK-STARK',
-    evaluate(bundle) {
-      const s = bundle.courtSeal ?? {};
-      const mlBytes = s.mlDsa87SigBase64
-        ? Buffer.from(String(s.mlDsa87SigBase64), 'base64').length
-        : Number(s.mlDsa87SigBytes ?? 0);
-      const slhBytes = s.slhDsa256sSigBase64
-        ? Buffer.from(String(s.slhDsa256sSigBase64), 'base64').length
-        : Number(s.slhDsa256sSigBytes ?? 0);
-      const expectedDigest = s.signedCanonicalPayload ? computeDualDigest(s.signedCanonicalPayload) : null;
-      const digestOk = expectedDigest
-        ? s.sha512Hex === expectedDigest.sha512Hex && s.sha3_512Hex === expectedDigest.sha3_512Hex
-        : Boolean(s.dualFamilyDigestValid);
+    title: 'Real Dual-PQC Tax-Court Seal (ML-DSA-87 4,627B + SLH-DSA-256s 29,792B) Verification',
+    citation: 'NIST FIPS 204 (ML-DSA-87) & FIPS 205 (SLH-DSA-SHAKE-256s) via @noble/post-quantum',
+    evaluate(bundle, options = {}) {
+      if (!hasObj(bundle?.courtSeal)) return outcome(this, false, 'Missing required bundle.courtSeal section.');
+      const s = bundle.courtSeal;
+      const cryptoRes = verifyTaxCourtDualPqcSeal(s, options);
       const friOk = Number(s.goldilocksFriVerifyMs ?? 99) < 4.7;
-      const noClassicalOrFhe = !Boolean(s.classicalOnlySignature) && !Boolean(s.claimsPureFheRealtime);
-      const ok =
-        mlBytes === FIPS204_MLDSA87_SIG_BYTES &&
-        slhBytes === FIPS205_SLHDSA_256S_SIG_BYTES &&
-        digestOk &&
-        friOk &&
-        noClassicalOrFhe;
+      const noClassicalOrFhe = s.classicalOnlySignature === false && s.claimsPureFheRealtime === false;
+      const ok = cryptoRes.valid && friOk && noClassicalOrFhe;
       return outcome(
         this,
         ok,
         ok
-          ? `Dual-PQC court seal verified (ML-DSA-87=${mlBytes}B, SLH-DSA-256s=${slhBytes}B, FRI=${s.goldilocksFriVerifyMs}ms < 4.7ms, SHA-512||SHA3-512 exact).`
-          : `Dual-PQC court seal breach (mlBytes=${mlBytes}, slhBytes=${slhBytes}, digestOk=${digestOk}, friOk=${friOk}, noClassicalOrFhe=${noClassicalOrFhe}).`,
-        { mlBytes, slhBytes, digestOk, friVerifyMs: s.goldilocksFriVerifyMs, noClassicalOrFhe },
+          ? `Real Dual-PQC court seal cryptographically verified (ML-DSA-87=${cryptoRes.mlBytes}B VALID, SLH-DSA-256s=${cryptoRes.slhBytes}B VALID, SHA-512||SHA3-512 exact).`
+          : `Dual-PQC court seal cryptographic verification FAILED (${cryptoRes.reasons.join(', ') || 'fri/classical/fhe flag breach'}).`,
+        {
+          mlBytes: cryptoRes.mlBytes,
+          slhBytes: cryptoRes.slhBytes,
+          mlDsa87Valid: cryptoRes.mlDsa87Valid,
+          slhDsa256sValid: cryptoRes.slhDsa256sValid,
+          digestOk: cryptoRes.digestOk,
+          reasons: cryptoRes.reasons,
+          friVerifyMs: s.goldilocksFriVerifyMs,
+          noClassicalOrFhe,
+        },
       );
     },
   },
@@ -889,7 +929,8 @@ export const RULES = Object.freeze([
     title: '0% Contingent-Fee Integrity Lock (RRA 98 §1204 / AICPA ET 1.510.001) & Zero Unlawful Scraping',
     citation: 'IRS RRA 1998 §1204, AICPA ET 1.510.001, EU Charter Art. 41 & Lawful Sovereign Provenance',
     evaluate(bundle) {
-      const p = bundle.procurementIntegrity ?? {};
+      if (!hasObj(bundle?.procurementIntegrity)) return outcome(this, false, 'Missing required bundle.procurementIntegrity section.');
+      const p = bundle.procurementIntegrity;
       const feeZero = Number(p.contingentFeeConflictPct ?? 1) === 0;
       const royaltyDisabled = p.discoveryRoyaltyEligible === false;
       const fixedFeeOk = String(p.feeModel ?? '') === 'FIXED_FEE_ENCLAVE';
@@ -914,8 +955,6 @@ export const RULES = Object.freeze([
 
 /**
  * Evaluate all applicable rules for a given profile against an audit bundle.
- * @param {object} bundle
- * @param {object} [options]
  */
 export function evaluateRules(bundle, options = {}) {
   const profile = String(options.profile ?? 'all');
@@ -924,5 +963,5 @@ export function evaluateRules(bundle, options = {}) {
   }
   const allowSet = PROFILES[profile];
   const selected = allowSet ? RULES.filter((r) => allowSet.has(r.ruleId)) : RULES;
-  return selected.map((rule) => rule.evaluate(bundle));
+  return selected.map((rule) => rule.evaluate(bundle, options));
 }

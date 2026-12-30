@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * SARIF 2.1.0, CycloneDX 1.6 CBOM & Tax-Court Reproducibility Receipt exporters
- * for @syzygy-pqc/globe-carf-audit-verify (Zero external dependencies).
+ * for @syzygy-pqc/globe-carf-audit-verify@1.1.0 (1 dependency: @noble/post-quantum).
  */
 
 import {
@@ -13,7 +13,7 @@ import {
 } from './math.mjs';
 
 export const PACKAGE_NAME = '@syzygy-pqc/globe-carf-audit-verify';
-export const PACKAGE_VERSION = '1.0.0';
+export const PACKAGE_VERSION = '1.1.0';
 export const PACKAGE_REPO_URL =
   'https://github.com/arrowv14342492abdoul-ship-it/syzygy-globe-carf-audit-verify';
 

@@ -2,12 +2,14 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Public ESM entrypoint for @syzygy-pqc/globe-carf-audit-verify@1.0.0
- * (€0 Forever Apache-2.0, zero external runtime dependencies, Node.js >= 22).
+ * Public ESM entrypoint for @syzygy-pqc/globe-carf-audit-verify@1.1.0
+ * (€0 Forever Apache-2.0, 1 audited crypto dependency: @noble/post-quantum@^0.8.0, Node.js >= 22).
  */
 
 import {
+  FIPS204_MLDSA87_PUBKEY_BYTES,
   FIPS204_MLDSA87_SIG_BYTES,
+  FIPS205_SLHDSA_256S_PUBKEY_BYTES,
   FIPS205_SLHDSA_256S_SIG_BYTES,
   GOLDILOCKS_PRIME,
   SBIE_SCHEDULE,
@@ -15,10 +17,16 @@ import {
   computeDualDigest,
   computeGlobe2026,
   computeIqrBounds,
+  generateTaxDualPqcKeypairs,
   getSbieRates,
+  signTaxCourtSeal,
   solveDijkstraPpt,
   solveNeumannUbo,
+  validateCarfXml,
+  validateGirXml,
+  validateStructuredXml,
   verifyMticKirchhoff,
+  verifyTaxCourtDualPqcSeal,
 } from './math.mjs';
 import {
   CANONICAL_TRIPARTITE_TRACKS,
@@ -37,26 +45,73 @@ import {
   buildSarifReport,
 } from './exporters.mjs';
 
+export const GOLDEN_SAMPLE_GIR_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<GIR_OECD version="1.0">
+  <MessageSpec>
+    <TransmittingCountry>NL</TransmittingCountry>
+    <ReceivingCountry>DE</ReceivingCountry>
+    <ReportingPeriod>2026-12-31</ReportingPeriod>
+  </MessageSpec>
+  <GIRBody>
+    <UPE><Name>Syzygy Holdings B.V.</Name><TIN>NL866012345B01</TIN></UPE>
+    <JurisdictionSummary>
+      <Jurisdiction>NL</Jurisdiction>
+      <GloBEComputation><ETR>0.1000</ETR><QDMTT>4442000</QDMTT></GloBEComputation>
+    </JurisdictionSummary>
+  </GIRBody>
+</GIR_OECD>`;
+
+export const GOLDEN_SAMPLE_CARF_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<CARF_OECD version="1.0">
+  <MessageSpec>
+    <TransmittingCountry>NL</TransmittingCountry>
+    <ReceivingCountry>FR</ReceivingCountry>
+    <ReportingPeriod>2026-12-31</ReportingPeriod>
+  </MessageSpec>
+  <CARFBody>
+    <ReportingCryptoAssetServiceProvider>
+      <Name>EU Regulated CASP</Name>
+      <TIN>NL123456789B01</TIN>
+    </ReportingCryptoAssetServiceProvider>
+    <CryptoUser>
+      <ResCountryCode>FR</ResCountryCode>
+      <TIN>FR9988776655</TIN>
+      <RelevantTransactions><ExchangeFiatEur>219000</ExchangeFiatEur></RelevantTransactions>
+    </CryptoUser>
+  </CARFBody>
+</CARF_OECD>`;
+
+// Lazily cache deterministic golden Dual-PQC keypairs + real signatures so multi-test runs stay fast (~8s once)
+let _cachedGoldenCrypto = null;
+export function getGoldenDualPqcKeys() {
+  if (!_cachedGoldenCrypto) {
+    const mlSeed = new Uint8Array(32).fill(0x53);
+    const slhSeed = new Uint8Array(96).fill(0x59);
+    const keypairs = generateTaxDualPqcKeypairs(mlSeed, slhSeed);
+    const signedCanonicalPayload = {
+      workpaperId: 'SYZ-FISCAL-2026-NL-GOLDEN-001',
+      fiscalYear: 2026,
+      entityRole: 'Syzygy Holdings B.V.',
+    };
+    const courtSeal = signTaxCourtSeal(signedCanonicalPayload, keypairs);
+    _cachedGoldenCrypto = { keypairs, courtSeal };
+  }
+  return _cachedGoldenCrypto;
+}
+
 /**
- * Create a complete, deterministic golden sovereign fiscal audit bundle passing all 30 rules (TAX-001..TAX-030).
- * Uses canonical FY 2026 9.4%/7.4% SBIE, 3-shell cyclic Neumann 44.90% -> 54.76% UBO, and Dual-PQC seals.
+ * Create a complete, deterministic golden sovereign fiscal audit bundle passing all 30 rules (TAX-001..TAX-030)
+ * with REAL @noble/post-quantum ML-DSA-87 + SLH-DSA-SHAKE-256s signatures and structurally valid CARF & GIR XML.
  */
 export function createGoldenAuditBundle() {
-  const signedCanonicalPayload = {
-    workpaperId: 'SYZ-FISCAL-2026-NL-GOLDEN-001',
-    fiscalYear: 2026,
-    entityRole: 'Syzygy Holdings B.V.',
-  };
-  const sealDigest = computeDualDigest(signedCanonicalPayload);
+  const { courtSeal } = getGoldenDualPqcKeys();
 
-  // Exact GloBE FY26 example:
-  // GloBE Income = 100,000,000 EUR, AdjCoveredTax = 10,000,000 EUR -> globeEtrPct = 10.0%, topUpRate = 5.0%
-  // Payroll = 40,000,000 * 9.4% = 3,760,000; TangibleAssets = 100,000,000 * 7.4% = 7,400,000 -> SBIE = 11,160,000 EUR
-  // ExcessProfit = 88,840,000 EUR -> GrossTopUp = 4,442,000 EUR (QDMTT = 4,442,000 EUR, IIR = 0, UTPR = 0 -> residual = 0)
   return {
     bundleId: 'SYZ-FISCAL-2026-GOLDEN-BUNDLE-001',
     globe: {
       fiscalYear: 2026,
+      consolidatedRevenueEur: 920_000_000,
+      precedingYearsAbove750m: 2,
       declaredPayrollRate: 0.094,
       declaredTangibleAssetRate: 0.074,
       globeRevenue: 450_000_000,
@@ -77,6 +132,7 @@ export function createGoldenAuditBundle() {
     },
     dac9: {
       girXmlSchemaVersion: 'OECD-GIR-2025',
+      girXml: GOLDEN_SAMPLE_GIR_XML,
       initialFilingBy2026_06_30: true,
       exchangeJurisdictions: ['NL', 'DE', 'FR', 'IE', 'LU'],
     },
@@ -101,7 +157,7 @@ export function createGoldenAuditBundle() {
     },
     aiDempe: {
       projectedDcfPvEur: 500_000_000,
-      exPostDcfPvEur: 680_000_000, // +36% (>20% HTVI) — properly adjusted below!
+      exPostDcfPvEur: 680_000_000,
       migratedAtBookCost: false,
       htviAdjustmentApplied: true,
       originDempeShare: 0.9589,
@@ -139,7 +195,6 @@ export function createGoldenAuditBundle() {
     },
     mtic: {
       vatRate: 0.21,
-      latencyMs: 38.4,
       expectedMinCurlEnergy: 0.99,
       edges: [
         { from: 'CONDUIT_DE', to: 'MISSING_NL', amountEur: 1_000_000, isMissingTrader: true },
@@ -169,7 +224,7 @@ export function createGoldenAuditBundle() {
       notifiesThirdPartyIntermediaries: false,
     },
     carfDac8: {
-      carfXmlSchemaValid: true,
+      carfXml: GOLDEN_SAMPLE_CARF_XML,
       rcaspTinSelfCertCollected: true,
       crs2EmoneyCbdcTagged: true,
       customerResidenceExtraterritorialityEnforced: true,
@@ -191,7 +246,7 @@ export function createGoldenAuditBundle() {
       washLossAdjusted: true,
     },
     cbamCustoms: {
-      relatedImporterShellTonnes: [48, 48, 48], // 144t split across 3 <50t shells -> properly flagged!
+      relatedImporterShellTonnes: [48, 48, 48],
       shellSplittingAggregatedFlag: true,
       h2KgPerTonneFe: 58.0,
       lc3Tco2PerTonneClinker: 0.54,
@@ -207,8 +262,6 @@ export function createGoldenAuditBundle() {
       misinvoicingFlagged: false,
       specialtyAlloyExemption: false,
     },
-    // Canonical 3-shell cyclic UBO matrix: direct 44.90% -> exact cyclic Neumann 54.76% (>50% CFC!)
-    // Node 0 = UBO, Node 1 = ShellA, Node 2 = ShellB, Node 3 = ShellC
     neumannUbo: {
       ownershipMatrixW: [
         [0, 0.449, 0, 0],
@@ -245,6 +298,7 @@ export function createGoldenAuditBundle() {
       directRawFtiBridgeToDiv19: false,
       ftiCrossesToNonTaxCriminal: true,
       courtExParteOrderRef: 'USDC-DDC-2026-6103I1-00419',
+      courtIssuer: 'U.S. District Court for the District of Columbia',
       irsPub1075SafeguardToken: 'PUB1075-REV122026-SAFEGUARD-OK',
     },
     treatyPet: {
@@ -259,16 +313,7 @@ export function createGoldenAuditBundle() {
       taxpayerContestationChannelOpen: true,
       protectedClassProxyVariablesCount: 0,
     },
-    courtSeal: {
-      signedCanonicalPayload,
-      sha512Hex: sealDigest.sha512Hex,
-      sha3_512Hex: sealDigest.sha3_512Hex,
-      mlDsa87SigBase64: Buffer.alloc(FIPS204_MLDSA87_SIG_BYTES, 0x53).toString('base64'),
-      slhDsa256sSigBase64: Buffer.alloc(FIPS205_SLHDSA_256S_SIG_BYTES, 0x59).toString('base64'),
-      goldilocksFriVerifyMs: 0.6,
-      classicalOnlySignature: false,
-      claimsPureFheRealtime: false,
-    },
+    courtSeal: { ...courtSeal },
     procurementIntegrity: {
       contingentFeeConflictPct: 0,
       discoveryRoyaltyEligible: false,
@@ -280,14 +325,15 @@ export function createGoldenAuditBundle() {
 
 /**
  * Audit a sovereign fiscal bundle deterministically against TAX-001..TAX-030.
- * Exit code convention: 0 = PASS, 2 = CRITICAL/HIGH FAIL (or WARN under strict), 3 = WARN only.
- * @param {object} bundle
- * @param {object} [options]
  */
 export function auditFiscalBundle(bundle, options = {}) {
   const profile = String(options.profile ?? 'all');
   const strict = Boolean(options.strict ?? false);
-  const results = evaluateRules(bundle, { profile });
+  const results = evaluateRules(bundle, {
+    profile,
+    trustedMlDsa87PublicKeyHex: options.trustedMlDsa87PublicKeyHex,
+    trustedSlhDsa256sPublicKeyHex: options.trustedSlhDsa256sPublicKeyHex,
+  });
 
   const failedResults = results.filter((r) => r.status === 'FAIL');
   const warnResults = results.filter((r) => r.status === 'WARN');
@@ -330,7 +376,9 @@ export function auditFiscalBundle(bundle, options = {}) {
 export {
   CANONICAL_TRIPARTITE_TRACKS,
   DEAD_DIRECTIVE_TOKENS,
+  FIPS204_MLDSA87_PUBKEY_BYTES,
   FIPS204_MLDSA87_SIG_BYTES,
+  FIPS205_SLHDSA_256S_PUBKEY_BYTES,
   FIPS205_SLHDSA_256S_SIG_BYTES,
   GOLDILOCKS_PRIME,
   PACKAGE_NAME,
@@ -348,8 +396,14 @@ export {
   computeGlobe2026,
   computeIqrBounds,
   evaluateRules,
+  generateTaxDualPqcKeypairs,
   getSbieRates,
+  signTaxCourtSeal,
   solveDijkstraPpt,
   solveNeumannUbo,
+  validateCarfXml,
+  validateGirXml,
+  validateStructuredXml,
   verifyMticKirchhoff,
+  verifyTaxCourtDualPqcSeal,
 };

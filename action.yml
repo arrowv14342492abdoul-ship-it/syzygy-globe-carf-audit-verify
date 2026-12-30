@@ -1,11 +1,39 @@
 name: 'SYZYGY OECD Pillar Two, EU ViDA & CARF/DAC8 Verifier'
-description: 'Zero-dependency 30-rule (TAX-001..030) FY 2026 GloBE, ViDA MTIC, DAC8/CARF, CBAM 50t & Dual-PQC tax verifier.'
+description: '30-rule (TAX-001..030) OECD GloBE, CARF/DAC9 structural XML, ViDA MTIC, CBAM 50t & real Dual-PQC tax audit verifier.'
 author: 'Syzygy Holdings B.V.'
 branding:
   icon: 'shield'
   color: 'blue'
 
 inputs:
+  bundle:
+    description: 'Path to a fiscal audit bundle JSON file (runs cryptographic 30-rule selftest when omitted)'
+    required: false
+    default: ''
+  profile:
+    description: 'Audit profile: all | oecd-globe-2026 | eu-vida-mtic | oecd-carf-dac8 | uhnw-ubo | us-irc-6103'
+    required: false
+    default: 'all'
+  strict:
+    description: 'Treat advisory warnings as failure exit code 2 (true/false)'
+    required: false
+    default: 'false'
+  sarif-output:
+    description: 'Optional path to write OASIS SARIF 2.1.0 output'
+    required: false
+    default: ''
+  cbom-output:
+    description: 'Optional path to write CycloneDX 1.6 CBOM output'
+    required: false
+    default: ''
+  trusted-mldsa-pubkey:
+    description: 'Optional pinned FIPS 204 ML-DSA-87 public key (hex) for TAX-029'
+    required: false
+    default: ''
+  trusted-slhdsa-pubkey:
+    description: 'Optional pinned FIPS 205 SLH-DSA-SHAKE-256s public key (hex) for TAX-029'
+    required: false
+    default: ''
   license:
     description: 'Optional base64 or path to offline ML-DSA-87 .syzygy-lic.json Pro/Trial license'
     required: false
@@ -18,23 +46,53 @@ inputs:
 runs:
   using: 'composite'
   steps:
+    - name: Ensure @noble/post-quantum runtime dependency is installed
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -d "${{ github.action_path }}/node_modules/@noble/post-quantum" ]; then
+          npm --prefix "${{ github.action_path }}" install --omit=dev --no-audit --no-fund
+        fi
     - name: Run @syzygy-pqc/globe-carf-audit-verify Verification
       shell: bash
       env:
         SYZYGY_LICENSE: ${{ inputs.license }}
         SYZYGY_QUIET: ${{ inputs.quiet == 'true' && '1' || '0' }}
+        INPUT_BUNDLE: ${{ inputs.bundle }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_SARIF: ${{ inputs.sarif-output }}
+        INPUT_CBOM: ${{ inputs.cbom-output }}
+        INPUT_ML_PK: ${{ inputs.trusted-mldsa-pubkey }}
+        INPUT_SLH_PK: ${{ inputs.trusted-slhdsa-pubkey }}
       run: |
         set -euo pipefail
-        node "${{ github.action_path }}/bin/globe-carf-audit-verify.mjs" selftest
-        # SYZYGY_W87_STEP_SUMMARY
+        ARGS=()
+        if [ -n "$INPUT_BUNDLE" ]; then
+          ARGS+=(audit --bundle "$INPUT_BUNDLE" --profile "$INPUT_PROFILE")
+          if [ "$INPUT_STRICT" = "true" ]; then ARGS+=(--strict); fi
+          if [ -n "$INPUT_SARIF" ]; then ARGS+=(--sarif "$INPUT_SARIF"); fi
+          if [ -n "$INPUT_CBOM" ]; then ARGS+=(--cbom "$INPUT_CBOM"); fi
+          if [ -n "$INPUT_ML_PK" ]; then ARGS+=(--trusted-mldsa-pubkey "$INPUT_ML_PK"); fi
+          if [ -n "$INPUT_SLH_PK" ]; then ARGS+=(--trusted-slhdsa-pubkey "$INPUT_SLH_PK"); fi
+        else
+          ARGS+=(selftest)
+        fi
+        STATUS="PASS"
+        set +e
+        node "${{ github.action_path }}/bin/globe-carf-audit-verify.mjs" "${ARGS[@]}"
+        RC=$?
+        set -e
+        if [ "$RC" -ne 0 ]; then STATUS="FAIL (exit $RC)"; fi
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           {
-            echo "### SYZYGY Compliance Check — `@syzygy-pqc/globe-carf-audit-verify@1.0.0`"
+            echo "### SYZYGY Fiscal Compliance Check — \`@syzygy-pqc/globe-carf-audit-verify@1.1.0\`"
             echo ""
-            echo "| Package | License | Runtime Deps | Status |"
+            echo "| Target | Profile | Crypto Dependency | Status |"
             echo "| :--- | :---: | :---: | :---: |"
-            echo "| `@syzygy-pqc/globe-carf-audit-verify` | Apache-2.0 | 0 | PASS |"
+            echo "| \`${INPUT_BUNDLE:-selftest}\` | \`$INPUT_PROFILE\` | 1 (\`@noble/post-quantum\`) | $STATUS |"
             echo ""
-            echo "> Continuous fleet SLAs, 14-day ML-DSA-87 Pro trials & `x402` APIs: https://syzygy-pqc.eu/?dealroom=commercial&pkg=globe-carf-audit-verify&cliff=cbcr-carf-dec31&sku=syz-finint-tax-sandbox-mo"
+            echo "> Continuous fleet SLAs & 14-day Pro trials: https://syzygy-pqc.eu/?dealroom=commercial&pkg=globe-carf-audit-verify&cliff=cbcr-carf-dec31&sku=syz-finint-tax-sandbox-mo"
           } >> "$GITHUB_STEP_SUMMARY"
         fi
+        exit "$RC"

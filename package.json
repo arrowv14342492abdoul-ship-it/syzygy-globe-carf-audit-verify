@@ -1,7 +1,7 @@
 {
   "name": "@syzygy-pqc/globe-carf-audit-verify",
-  "version": "1.0.0",
-  "description": "Apache-2.0 €0 Forever zero-dependency offline CLI & ESM verifier (30 deterministic rules: TAX-001..TAX-030) for OECD Pillar Two (FY 2026 9.4%/7.4% SBIE + Jan 2026 SbS/SBTI/QRTC), AI-weight DEMPE/HTVI, adopted EU ViDA (Dir 2025/516) MTIC Kirchhoff cycles, DAC8/CARF/1099-DA cost-basis, CBAM 50t shell-splitting, Neumann cyclic UBOs, IRC §6103(i)(1) air-gaps, GDPR Art. 22 HITL, 0% contingent-fee locks & Dual-PQC seals.",
+  "version": "1.1.0",
+  "description": "Apache-2.0 (€0 Forever) offline CLI & ESM verifier (30 deterministic rules: TAX-001..TAX-030) for OECD Pillar Two (FY 2023-2033 Art. 9.2 SBIE + Jan 2026 SbS/SBTI/QRTC), structural CARF/DAC9 XML validation, EU ViDA (Dir 2025/516) MTIC Hodge-Laplacian cycles, Neumann cyclic UBOs, IRC §6103(i)(1) docket verification, GDPR Art. 22 HITL, SARIF 2.1.0, CycloneDX 1.6 CBOM, and real Dual-PQC (FIPS 204 ML-DSA-87 + FIPS 205 SLH-DSA-SHAKE-256s) verification via @noble/post-quantum.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Syzygy Holdings B.V.",
@@ -45,13 +45,16 @@
     "ml-dsa-87",
     "slh-dsa",
     "sarif",
+    "cyclonedx",
     "tax-audit"
   ],
   "scripts": {
     "test": "node --test test/globeCarfAuditVerify.test.mjs",
     "selftest": "node bin/globe-carf-audit-verify.mjs selftest"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@noble/post-quantum": "^0.8.0"
+  },
   "publishConfig": {
     "access": "public"
   }

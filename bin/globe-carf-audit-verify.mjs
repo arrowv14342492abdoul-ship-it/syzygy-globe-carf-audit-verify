@@ -18,6 +18,7 @@ try {
   }
   process.on('exit', (code) => {
     try {
+      if (code === 1) return; // Never append commercial CTA onto CLI argument/IO errors
       __syzEmitCta({ pkgSlug: 'globe-carf-audit-verify', starterSkuId: 'syz-finint-tax-sandbox-mo', cliffSlug: 'cbcr-carf-dec31', quiet: __syzQuiet, jsonMode: __syzJson, exitCode: typeof code === 'number' ? code : 0 });
     } catch {}
   });
@@ -27,13 +28,7 @@ try {
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Offline CLI for @syzygy-pqc/globe-carf-audit-verify@1.0.0 (€0 Forever Apache-2.0).
- *
- * Usage:
- *   globe-carf-audit-verify selftest
- *   globe-carf-audit-verify rules [--profile <name>]
- *   globe-carf-audit-verify version
- *   globe-carf-audit-verify audit --bundle <file.json> [--profile all|oecd-globe-2026|eu-vida-mtic|oecd-carf-dac8|us-irc-6103|uhnw-ubo] [--sarif out.sarif] [--cbom out.cdx.json] [--strict]
+ * Offline CLI for @syzygy-pqc/globe-carf-audit-verify@1.1.0 (€0 Forever Apache-2.0).
  *
  * Exit codes:
  *   0 = ALL applicable rules PASS
@@ -44,6 +39,7 @@ try {
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
+  FIPS204_MLDSA87_SIG_BYTES,
   PACKAGE_NAME,
   PACKAGE_VERSION,
   PROFILES,
@@ -54,26 +50,43 @@ import {
   createGoldenAuditBundle,
 } from '../src/index.mjs';
 
+const BOOLEAN_FLAGS = new Set(['--strict', '--quiet', '--json', '--version', '-v', '--help', '-h']);
+const VALUE_FLAGS = new Set([
+  '--bundle',
+  '--profile',
+  '--sarif',
+  '--cbom',
+  '--license',
+  '--crl',
+  '--format',
+  '--trusted-mldsa-pubkey',
+  '--trusted-slhdsa-pubkey',
+]);
+
 function parseArgs(argv) {
-  const command = argv[0];
+  const positionals = [];
   const flags = {};
-  for (let i = 1; i < argv.length; i += 1) {
+  for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--strict') {
-      flags.strict = true;
-    } else if (arg.startsWith('--')) {
-      const key = arg.slice(2);
+    if (arg.startsWith('--') && arg.includes('=')) {
+      const eq = arg.indexOf('=');
+      flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+    } else if (BOOLEAN_FLAGS.has(arg)) {
+      flags[arg.replace(/^-+/, '')] = true;
+    } else if (VALUE_FLAGS.has(arg)) {
       const val = argv[i + 1];
       if (!val || val.startsWith('--')) {
-        throw new Error(`Missing value for option --${key}`);
+        throw new Error(`Missing value for option ${arg}`);
       }
-      flags[key] = val;
+      flags[arg.slice(2)] = val;
       i += 1;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`);
     } else {
-      throw new Error(`Unexpected positional argument: ${arg}`);
+      positionals.push(arg);
     }
   }
-  return { command, flags };
+  return { command: positionals[0] || (flags.version || flags.v ? 'version' : 'selftest'), flags };
 }
 
 function main() {
@@ -87,8 +100,15 @@ function main() {
 
   const { command, flags } = parsed;
 
-  if (command === 'version' || command === '--version' || command === '-v') {
+  if (command === 'version' || flags.version || flags.v) {
     console.log(`${PACKAGE_NAME}@${PACKAGE_VERSION}`);
+    process.exit(0);
+  }
+
+  if (command === 'help' || flags.help || flags.h) {
+    console.log(
+      'Usage: globe-carf-audit-verify <selftest | rules [--profile <p>] | version | audit --bundle <file.json> [--profile <p>] [--sarif <f>] [--cbom <f>] [--strict] [--quiet] [--json]>',
+    );
     process.exit(0);
   }
 
@@ -111,11 +131,28 @@ function main() {
     process.exit(0);
   }
 
-  if (command === 'selftest' || !command) {
+  if (command === 'selftest') {
     const golden = createGoldenAuditBundle();
-    const report = auditFiscalBundle(golden, { profile: 'all', strict: true });
-    if (!report.passed) {
-      console.error('SELFTEST FAILED:', JSON.stringify(report.summary, null, 2));
+    const report = auditFiscalBundle(golden, {
+      profile: 'all',
+      strict: true,
+      trustedMlDsa87PublicKeyHex: golden.courtSeal.mlDsa87PublicKeyHex,
+      trustedSlhDsa256sPublicKeyHex: golden.courtSeal.slhDsa256sPublicKeyHex,
+    });
+
+    // Adversarial negative check: all-zero 4,627 B signature MUST fail TAX-029!
+    const forged = {
+      ...golden,
+      courtSeal: {
+        ...golden.courtSeal,
+        mlDsa87SigBase64: Buffer.alloc(FIPS204_MLDSA87_SIG_BYTES, 0x00).toString('base64'),
+      },
+    };
+    const forgedRep = auditFiscalBundle(forged, { profile: 'us-irc-6103' });
+    const tax029ForgedFailed = forgedRep.summary.failedRuleIds.includes('TAX-029');
+
+    if (!report.passed || !tax029ForgedFailed) {
+      console.error('SELFTEST FAILED:', JSON.stringify({ summary: report.summary, tax029ForgedFailed }, null, 2));
       process.exit(2);
     }
     console.log(
@@ -125,6 +162,7 @@ function main() {
           package: PACKAGE_NAME,
           version: PACKAGE_VERSION,
           rulesPassed: `${report.summary.passedCount}/${report.summary.totalRules}`,
+          dualPqcForgeryRejected: tax029ForgedFailed,
           contingentFeeConflictPct: report.courtReceipt.contingentFeeConflictPct,
           dualDigestSha256: report.courtReceipt.payloadSha256Hex,
         },
@@ -154,7 +192,12 @@ function main() {
       process.exit(1);
     }
 
-    const report = auditFiscalBundle(bundle, { profile, strict: Boolean(flags.strict) });
+    const report = auditFiscalBundle(bundle, {
+      profile,
+      strict: Boolean(flags.strict),
+      trustedMlDsa87PublicKeyHex: flags['trusted-mldsa-pubkey'],
+      trustedSlhDsa256sPublicKeyHex: flags['trusted-slhdsa-pubkey'],
+    });
 
     if (flags.sarif) {
       writeFileSync(flags.sarif, `${JSON.stringify(buildSarifReport(report), null, 2)}\n`, 'utf8');
@@ -168,7 +211,7 @@ function main() {
   }
 
   console.error(
-    'Usage: globe-carf-audit-verify <selftest | rules [--profile <p>] | version | audit --bundle <file.json> [--profile <p>] [--sarif <f>] [--cbom <f>] [--strict]>',
+    'Usage: globe-carf-audit-verify <selftest | rules [--profile <p>] | version | audit --bundle <file.json> [--profile <p>] [--sarif <f>] [--cbom <f>] [--strict] [--quiet] [--json]>',
   );
   process.exit(1);
 }

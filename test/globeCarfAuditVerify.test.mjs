@@ -2,8 +2,8 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Deterministic 38-test suite for @syzygy-pqc/globe-carf-audit-verify@1.0.0
- * (1 golden full-pass + 30 targeted adversarial rule FAIL tests TAX-001..TAX-030 + 7 math/export/CLI/0-dep tests).
+ * Deterministic 54-test suite for @syzygy-pqc/globe-carf-audit-verify@1.1.0
+ * (1 golden full-pass + 30 rule FAIL tests + 7 math/export/CLI tests + 16 Wave 89 real-crypto/XML/GloBE/empty-bundle tests).
  */
 
 import test from 'node:test';
@@ -24,8 +24,12 @@ import {
   buildSarifReport,
   computeGlobe2026,
   createGoldenAuditBundle,
+  getSbieRates,
   solveNeumannUbo,
+  validateCarfXml,
+  validateGirXml,
   verifyMticKirchhoff,
+  verifyTaxCourtDualPqcSeal,
 } from '../src/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -175,7 +179,7 @@ test('36. CLI end-to-end selftest, rules, version, and audit (--sarif/--cbom) ex
   assert.equal(selfOut.rulesPassed, '30/30');
 
   const verOut = execFileSync(process.execPath, [CLI_PATH, 'version'], { encoding: 'utf8' }).trim();
-  assert.equal(verOut, '@syzygy-pqc/globe-carf-audit-verify@1.0.0');
+  assert.equal(verOut, '@syzygy-pqc/globe-carf-audit-verify@1.1.0');
 
   const rulesOut = JSON.parse(execFileSync(process.execPath, [CLI_PATH, 'rules'], { encoding: 'utf8' }));
   assert.equal(rulesOut.count, 30);
@@ -222,12 +226,12 @@ test('36. CLI end-to-end selftest, rules, version, and audit (--sarif/--cbom) ex
   }
 });
 
-test('37. Zero runtime dependencies, Apache-2.0 manifest integrity & FY 2026 SBIE helper sanity', () => {
+test('37. Exact single dependency (@noble/post-quantum), Apache-2.0 manifest integrity & FY 2026 SBIE sanity', () => {
   const pkg = JSON.parse(readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@syzygy-pqc/globe-carf-audit-verify');
-  assert.equal(pkg.version, '1.0.0');
+  assert.equal(pkg.version, '1.1.0');
   assert.equal(pkg.license, 'Apache-2.0');
-  assert.deepEqual(pkg.dependencies, {});
+  assert.deepEqual(Object.keys(pkg.dependencies), ['@noble/post-quantum']);
   const lic = readFileSync(path.join(PKG_ROOT, 'LICENSE'), 'utf8');
   assert.ok(lic.includes('Apache License'));
 
@@ -251,3 +255,161 @@ test('38. Audit profiles partition all 30 deterministic rules cleanly with zero 
   }
   assert.equal(seen.size, 30);
 });
+
+// ======================== WAVE 89 ADVERSARIAL HARDENING TESTS (39-54) ========================
+
+test('39. WAVE 89 CRYPTO: TAX-029 REJECTS 4,627 B all-zero ML-DSA-87 signature', () => {
+  const b = cloneGolden();
+  b.courtSeal.mlDsa87SigBase64 = Buffer.alloc(FIPS204_MLDSA87_SIG_BYTES, 0x00).toString('base64');
+  const rep = auditFiscalBundle(b, { profile: 'us-irc-6103' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-029'));
+});
+
+test('40. WAVE 89 CRYPTO: TAX-029 REJECTS 29,792 B all-zero SLH-DSA-SHAKE-256s signature', () => {
+  const b = cloneGolden();
+  b.courtSeal.slhDsa256sSigBase64 = Buffer.alloc(FIPS205_SLHDSA_256S_SIG_BYTES, 0x00).toString('base64');
+  const rep = auditFiscalBundle(b, { profile: 'us-irc-6103' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-029'));
+});
+
+test('41. WAVE 89 CRYPTO: TAX-029 REJECTS 1-bit flipped valid ML-DSA-87 signature', () => {
+  const b = cloneGolden();
+  const buf = Buffer.from(b.courtSeal.mlDsa87SigBase64, 'base64');
+  buf[42] ^= 0x01;
+  b.courtSeal.mlDsa87SigBase64 = buf.toString('base64');
+  const rep = auditFiscalBundle(b, { profile: 'us-irc-6103' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-029'));
+});
+
+test('42. WAVE 89 CRYPTO: TAX-029 REJECTS missing signedCanonicalPayload even if dualFamilyDigestValid=true', () => {
+  const b = cloneGolden();
+  delete b.courtSeal.signedCanonicalPayload;
+  b.courtSeal.dualFamilyDigestValid = true;
+  const check = verifyTaxCourtDualPqcSeal(b.courtSeal);
+  assert.equal(check.valid, false);
+  assert.ok(check.reasons.includes('MISSING_SIGNED_CANONICAL_PAYLOAD'));
+  const rep = auditFiscalBundle(b, { profile: 'us-irc-6103' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-029'));
+});
+
+test('43. WAVE 89 CRYPTO: TAX-029 REJECTS untrusted pinned ML-DSA-87 public key mismatch', () => {
+  const b = cloneGolden();
+  const wrongPk = 'ab'.repeat(2592);
+  const rep = auditFiscalBundle(b, { profile: 'us-irc-6103', trustedMlDsa87PublicKeyHex: wrongPk });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-029'));
+});
+
+test('44. WAVE 89 XML: TAX-016 REJECTS malformed CARF XML ("<INVALID_GARBAGE")', () => {
+  assert.equal(validateCarfXml('<INVALID_GARBAGE').valid, false);
+  const b = cloneGolden();
+  b.carfDac8.carfXml = '<INVALID_GARBAGE';
+  const rep = auditFiscalBundle(b, { profile: 'oecd-carf-dac8' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-016'));
+});
+
+test('45. WAVE 89 XML XXE: validateCarfXml & validateGirXml BLOCK <!DOCTYPE / <!ENTITY XXE payloads', () => {
+  const xxeCarf = '<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><CARF_OECD><MessageSpec><TransmittingCountry>NL</TransmittingCountry><ReceivingCountry>FR</ReceivingCountry><ReportingPeriod>2026</ReportingPeriod></MessageSpec><CARFBody><RCASP><TIN>1</TIN></RCASP><CryptoUser/></CARFBody></CARF_OECD>';
+  const resCarf = validateCarfXml(xxeCarf);
+  assert.equal(resCarf.valid, false);
+  assert.ok(resCarf.error.includes('XXE_PROHIBITED'));
+
+  const xxeGir = '<!DOCTYPE g [<!ENTITY e "1">]><GIR_OECD><MessageSpec/><GIRBody><UPE/><JurisdictionSummary/></GIRBody></GIR_OECD>';
+  assert.equal(validateGirXml(xxeGir).valid, false);
+});
+
+test('46. WAVE 89 XML: TAX-004 REJECTS malformed or missing DAC9 GIR XML', () => {
+  const b = cloneGolden();
+  b.dac9.girXml = '<GIR_OECD><Broken></GIR_OECD>';
+  const rep = auditFiscalBundle(b, { profile: 'oecd-globe-2026' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-004'));
+});
+
+test('47. WAVE 89 IRC §6103: TAX-026 REJECTS unstructured fake docket "12345678" and missing courtIssuer', () => {
+  const b = cloneGolden();
+  b.statutoryFirewall.courtExParteOrderRef = '12345678';
+  const rep = auditFiscalBundle(b, { profile: 'us-irc-6103' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-026'));
+});
+
+test('48. WAVE 89 GLOBE: TAX-002 REJECTS negative IIR canceling excess QDMTT (non-negativity lock)', () => {
+  const b = cloneGolden();
+  b.globe.qdmtt = 10_000_000;
+  b.globe.iir = -5_558_000;
+  b.globe.utpr = 0;
+  const rep = auditFiscalBundle(b, { profile: 'oecd-globe-2026' });
+  assert.ok(rep.summary.failedRuleIds.includes('TAX-002'));
+});
+
+test('49. WAVE 89 GLOBE: Exact OECD Art. 9.2 FY 2023 SBIE row (10.0% payroll / 8.0% tangible assets)', () => {
+  const fy23 = getSbieRates(2023);
+  assert.equal(fy23.payrollRate, 0.100);
+  assert.equal(fy23.tangibleAssetRate, 0.080);
+  const fy27 = getSbieRates(2027);
+  assert.equal(fy27.payrollRate, 0.092);
+  assert.equal(fy27.tangibleAssetRate, 0.072);
+});
+
+test('50. WAVE 89 GLOBE: Optional 1% tangible-asset SBTI cap election, QTI ETR credit & >=€750M scope gate', () => {
+  const g1 = computeGlobe2026({
+    fiscalYear: 2026,
+    globeIncome: 100_000_000,
+    adjCoveredTax: 10_000_000,
+    payroll: 10_000_000,
+    tangibleAssets: 200_000_000,
+    qtiClaimed: 2_000_000,
+    sbtiUseAssetCarryingElection: true, // 1% * 200M = 2.0M cap!
+    sbtiSafeHarbourElected: true,       // adds 2M QTI -> effectiveCoveredTax = 12M (12% ETR!)
+  });
+  assert.equal(g1.sbtiCapEur, 2_000_000);
+  assert.equal(g1.sbtiWithinCap, true);
+  assert.equal(g1.effectiveCoveredTaxEur, 12_000_000);
+  assert.equal(g1.globeEtrPct, 12);
+
+  const outOfScope = computeGlobe2026({
+    fiscalYear: 2026,
+    consolidatedRevenueEur: 500_000_000,
+    precedingYearsAbove750m: 0,
+    globeIncome: 100_000_000,
+    adjCoveredTax: 5_000_000,
+  });
+  assert.equal(outOfScope.globeInScope, false);
+  assert.equal(outOfScope.grossTopUpEur, 0);
+});
+
+test('51. WAVE 89 FAIL-CLOSED: Empty bundle `{}` FAILS all 30/30 rules (ZERO silent passes!)', () => {
+  const rep = auditFiscalBundle({}, { profile: 'all', strict: true });
+  assert.equal(rep.summary.totalRules, 30);
+  assert.equal(rep.summary.passedCount, 0);
+  assert.equal(rep.summary.failedCount, 30);
+  assert.equal(rep.exitCode, 2);
+});
+
+test('52. WAVE 89 MTIC TIMING: verifyMticKirchhoff records real measuredLatencyMs > 0', () => {
+  const g = createGoldenAuditBundle();
+  const res = verifyMticKirchhoff(g.mtic.edges, 0.21);
+  assert.equal(typeof res.measuredLatencyMs, 'number');
+  assert.ok(res.measuredLatencyMs >= 0 && res.measuredLatencyMs < 200);
+  assert.equal(res.latencyPass, true);
+});
+
+test('53. WAVE 89 CLI: `selftest --quiet` and `--quiet selftest` BOTH exit 0 with dualPqcForgeryRejected=true', () => {
+  const out1 = JSON.parse(execFileSync(process.execPath, [CLI_PATH, 'selftest', '--quiet'], { encoding: 'utf8' }));
+  assert.equal(out1.status, 'SELF_TEST_PASS');
+  assert.equal(out1.dualPqcForgeryRejected, true);
+  const out2 = JSON.parse(execFileSync(process.execPath, [CLI_PATH, '--quiet', 'selftest'], { encoding: 'utf8' }));
+  assert.equal(out2.status, 'SELF_TEST_PASS');
+});
+
+test('54. WAVE 89 CLI: Missing bundle file exits 1 cleanly without printing commercial CTA to stderr', () => {
+  let stderr = '';
+  let status = 0;
+  try {
+    execFileSync(process.execPath, [CLI_PATH, 'audit', '--bundle', '/tmp/no_such_bundle_w89.json'], { encoding: 'utf8', stdio: 'pipe' });
+  } catch (err) {
+    status = err.status;
+    stderr = String(err.stderr || '');
+  }
+  assert.equal(status, 1);
+  assert.equal(stderr.includes('[SYZYGY]'), false);
+});
+
