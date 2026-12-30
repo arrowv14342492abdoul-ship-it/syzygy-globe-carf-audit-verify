@@ -5,7 +5,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "author": "Syzygy Holdings B.V.",
-  "homepage": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-globe-carf-audit-verify#readme",
+  "homepage": "https://syzygy-pqc.eu/?dealroom=commercial&pkg=globe-carf-audit-verify",
   "bugs": {
     "url": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-globe-carf-audit-verify/issues"
   },
@@ -24,7 +24,9 @@
     "src/",
     "LICENSE",
     "README.md",
-    "SECURITY.md"
+    "SECURITY.md",
+    "NOTICE",
+    "action.yml"
   ],
   "engines": {
     "node": ">=22.0.0"

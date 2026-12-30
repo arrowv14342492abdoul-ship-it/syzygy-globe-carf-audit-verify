@@ -1,5 +1,12 @@
 # `@syzygy-pqc/globe-carf-audit-verify`
 
+<!-- SYZYGY_W87_BADGES_START -->
+[![npm version](https://img.shields.io/npm/v/%40syzygy-pqc%2Fglobe-carf-audit-verify?color=06b6d4&label=npm)](https://www.npmjs.com/package/@syzygy-pqc/globe-carf-audit-verify)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](./LICENSE)
+[![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-3b82f6.svg)](https://nodejs.org)
+[![Commercial Pro & x402](https://img.shields.io/badge/SYZYGY%20Pro%20%26%20x402-syzygy--pqc.eu-8b5cf6.svg)](https://syzygy-pqc.eu/?dealroom=commercial&pkg=globe-carf-audit-verify&cliff=cbcr-carf-dec31&sku=syz-finint-tax-sandbox-mo)
+<!-- SYZYGY_W87_BADGES_END -->
+
 **Apache-2.0 (`€0 Forever`) Zero-Dependency Offline CLI & ESM Verifier (`30` Deterministic Rules: `TAX-001`..`TAX-030`) for OECD Pillar Two (FY 2026 `9.4%/7.4%` SBIE + Jan 5, 2026 `SbS`/`SBTI`/`QRTC`), AI-Weight `DEMPE`/`HTVI`, Adopted EU `ViDA` (`Dir 2025/516`) MTIC Kirchhoff Cycles, `DAC8`/`CARF`/`1099-DA` Cost-Basis, `CBAM 50 t` Shell-Splitting, Exact Neumann Cyclic UBOs, `26 U.S.C. §6103(i)(1)` Air-Gaps, `GDPR Art. 22` HITL, `0%` Contingent-Fee Locks & Dual-PQC Seals.**
 
 Maintained by **Syzygy Holdings B.V.** (Netherlands · Standalone EU Entity) for **Division #20 (`SYZ-FISCAL-AEGIS`)**.
@@ -62,3 +69,21 @@ const bundle = createGoldenAuditBundle();
 const report = auditFiscalBundle(bundle, { profile: 'all' });
 console.log(report.passed, report.summary, report.courtReceipt.dualDigestHex);
 ```
+
+<!-- SYZYGY_W87_PLG_START -->
+---
+
+## Commercial Pro, Enterprise Fleet & Autonomous `x402` API
+
+This CLI is **€0 Forever (Apache-2.0)** for local and CI/CD verification. Need continuous multi-cluster automation, offline FIPS 204 ML-DSA-87 compliance certificates (`.syzygy-lic.json`), or pay-per-call AI agent verification?
+
+| Tier | Deployment & Capabilities | Pricing | Action |
+| :--- | :--- | :--- | :--- |
+| **Apache-2.0 Open-Core** | Local CLI, GitHub Actions, SARIF / CycloneDX CBOM | **€0 Forever** | `yarn add @syzygy-pqc/globe-carf-audit-verify` |
+| **Pro Starter (Self-Serve Card / SEPA)** | 14-day business-email trial or instant `.syzygy-lic.json` ML-DSA-87 license (`--license`) | **From €399/mo** | [Start Pro / 14d Trial](https://syzygy-pqc.eu/?dealroom=commercial&pkg=globe-carf-audit-verify&cliff=cbcr-carf-dec31&sku=syz-finint-tax-sandbox-mo) |
+| **Enterprise Suite (`SYZ-PILLAR2-AUDIT / SYZ-CARF-TRACE`)** | Multi-cluster SLA, DORA Art. 28 exit escrow, PEPPOL BIS 3.0 PO / SEPA Instant (-1% rebate) | **Fixed-Firm Commercial** | [Commercial Deal-Room](https://syzygy-pqc.eu/?dealroom=commercial&pkg=globe-carf-audit-verify&cliff=cbcr-carf-dec31&sku=syz-finint-tax-sandbox-mo) |
+| **Autonomous `x402` v2 API** | Pay-per-call Base Mainnet EURC/USDC or prepaid credits (`POST /api/x402/invoke/tax-globe-dempe-verify`) | **Micro-metered** | [`tax-globe-dempe-verify`](https://syzygy-pqc.eu/api/x402/invoke/tax-globe-dempe-verify) |
+
+- **Offline License Verification:** Pass `--license ./org.syzygy-lic.json` (or `SYZYGY_LICENSE`) for offline FIPS 204 ML-DSA-87 attestation badges in CI logs.
+- **Sovereign Portal & Security Contact:** [https://syzygy-pqc.eu](https://syzygy-pqc.eu/?dealroom=commercial) · `security@syzygy-pqc.eu` · Maintained by **Syzygy Holdings B.V.** (Netherlands · Standalone EU Entity).
+<!-- SYZYGY_W87_PLG_END -->
